@@ -23,6 +23,7 @@ import type {
   PhoneActionEvent,
   PhoneStatus,
   PopoverTab,
+  StartupConfig,
   TelemetrySnapshot,
   ToastTone,
 } from "./types";
@@ -45,6 +46,11 @@ const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
   position: "bottom-center",
 };
 
+const DEFAULT_STARTUP_CONFIG: StartupConfig = {
+  launchAtStartup: false,
+  startHidden: false,
+};
+
 export function App() {
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
   const [phone, setPhone] = useState<PhoneStatus>({
@@ -60,6 +66,7 @@ export function App() {
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
   const [activeDevice, setActiveDevice] = useState("");
   const [overlayConfig, setOverlayConfig] = useState<OverlayConfig>(DEFAULT_OVERLAY_CONFIG);
+  const [startupConfig, setStartupConfig] = useState<StartupConfig>(DEFAULT_STARTUP_CONFIG);
   const [mountedTab, setMountedTab] = useState<PopoverTab>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
@@ -253,11 +260,12 @@ export function App() {
 
   useEffect(() => {
     void (async () => {
-      const [p, dsp, ps, cfg] = await Promise.all([
+      const [p, dsp, ps, cfg, startup] = await Promise.all([
         invoke<PairingInfo>("get_pairing_info"),
         invoke<DspSettings>("get_dsp_settings"),
         invoke<PhoneStatus>("get_phone_status"),
         invoke<OverlayConfig>("get_overlay_config").catch(() => DEFAULT_OVERLAY_CONFIG),
+        invoke<StartupConfig>("get_startup_config").catch(() => DEFAULT_STARTUP_CONFIG),
       ]);
       prevPhoneRef.current = ps;
       prevConnectedRef.current = ps.connected;
@@ -268,6 +276,7 @@ export function App() {
       setSettings(dsp);
       setPhone(ps);
       setOverlayConfig(cfg);
+      setStartupConfig(startup);
       await refreshDevices();
     })();
 
@@ -440,6 +449,24 @@ export function App() {
     setOverlayConfig(next);
   };
 
+  const handleUpdateStartupConfig = async (patch: Partial<StartupConfig>) => {
+    const next = { ...startupConfig, ...patch };
+    setStartupConfig(next);
+    try {
+      const saved = await invoke<StartupConfig>("set_startup_config", {
+        launchAtStartup: next.launchAtStartup,
+        startHidden: next.startHidden,
+      });
+      setStartupConfig(saved);
+    } catch {
+      // revert to backend state on failure
+      const current = await invoke<StartupConfig>("get_startup_config").catch(
+        () => DEFAULT_STARTUP_CONFIG
+      );
+      setStartupConfig(current);
+    }
+  };
+
   const handleToggleSoundCues = () => {
     const next = !soundCues;
     setSoundCuesEnabled(next);
@@ -466,9 +493,11 @@ export function App() {
       devices={devices}
       activeDevice={activeDevice}
       overlayConfig={overlayConfig}
+      startupConfig={startupConfig}
       recordingHotkey={recordingHotkey}
       soundCuesEnabled={soundCues}
       onToggleSoundCues={handleToggleSoundCues}
+      onUpdateStartupConfig={handleUpdateStartupConfig}
       onChangeTab={(t) => void openOrSwitchTab(t)}
       onClose={() => closePopover()}
       onTransitionEnd={() => {

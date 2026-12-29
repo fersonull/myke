@@ -1,3 +1,4 @@
+use crate::state::DspSettings;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -20,6 +21,14 @@ pub const EXPANDED_HEIGHT: f64 = 488.0;
 pub const ANCHOR_MARGIN_TOP_LOGICAL: f64 = 12.0;
 pub const ANCHOR_MARGIN_BOTTOM_LOGICAL: f64 = 12.0;
 
+fn default_hotkey() -> String {
+    DEFAULT_HOTKEY.to_string()
+}
+
+fn default_position() -> String {
+    DEFAULT_POSITION.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayConfig {
@@ -36,6 +45,62 @@ impl Default for OverlayConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupConfig {
+    pub launch_at_startup: bool,
+    pub start_hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedConfig {
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
+    #[serde(default = "default_position")]
+    pub position: String,
+    #[serde(default)]
+    pub dsp: DspSettings,
+    #[serde(default)]
+    pub output_device: Option<String>,
+    #[serde(default)]
+    pub pairing_token: Option<String>,
+    #[serde(default)]
+    pub launch_at_startup: bool,
+    #[serde(default)]
+    pub start_hidden: bool,
+}
+
+impl Default for PersistedConfig {
+    fn default() -> Self {
+        Self {
+            hotkey: DEFAULT_HOTKEY.to_string(),
+            position: DEFAULT_POSITION.to_string(),
+            dsp: DspSettings::default(),
+            output_device: None,
+            pairing_token: None,
+            launch_at_startup: false,
+            start_hidden: false,
+        }
+    }
+}
+
+impl PersistedConfig {
+    pub fn overlay_view(&self) -> OverlayConfig {
+        OverlayConfig {
+            hotkey: self.hotkey.clone(),
+            position: self.position.clone(),
+        }
+    }
+
+    pub fn startup_view(&self) -> StartupConfig {
+        StartupConfig {
+            launch_at_startup: self.launch_at_startup,
+            start_hidden: self.start_hidden,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayToggledPayload {
@@ -44,7 +109,7 @@ pub struct OverlayToggledPayload {
 }
 
 pub struct OverlayManager {
-    pub config: Arc<RwLock<OverlayConfig>>,
+    pub config: Arc<RwLock<PersistedConfig>>,
     pub expanded: Arc<AtomicBool>,
     last_rect: Arc<Mutex<Option<(i32, i32, i32, i32)>>>,
 }
@@ -60,7 +125,60 @@ impl OverlayManager {
     }
 
     pub fn get_config(&self) -> OverlayConfig {
+        self.config.read().overlay_view()
+    }
+
+    pub fn get_persisted_config(&self) -> PersistedConfig {
         self.config.read().clone()
+    }
+
+    pub fn get_startup_config(&self) -> StartupConfig {
+        self.config.read().startup_view()
+    }
+
+    pub fn set_startup_config(
+        &self,
+        launch_at_startup: bool,
+        start_hidden: bool,
+    ) -> Result<StartupConfig, String> {
+        apply_windows_startup(launch_at_startup)?;
+        let snapshot = {
+            let mut cfg = self.config.write();
+            cfg.launch_at_startup = launch_at_startup;
+            cfg.start_hidden = start_hidden;
+            cfg.clone()
+        };
+        save_config_to_disk(&snapshot)?;
+        Ok(snapshot.startup_view())
+    }
+
+    pub fn save_dsp(&self, mut dsp: DspSettings) {
+        // Never persist muted=true so rebooting doesn't leave the mic silently muted
+        dsp.muted = false;
+        let snapshot = {
+            let mut cfg = self.config.write();
+            cfg.dsp = dsp;
+            cfg.clone()
+        };
+        let _ = save_config_to_disk(&snapshot);
+    }
+
+    pub fn save_output_device(&self, output_device: Option<String>) {
+        let snapshot = {
+            let mut cfg = self.config.write();
+            cfg.output_device = output_device;
+            cfg.clone()
+        };
+        let _ = save_config_to_disk(&snapshot);
+    }
+
+    pub fn save_pairing_token(&self, token: String) {
+        let snapshot = {
+            let mut cfg = self.config.write();
+            cfg.pairing_token = Some(token);
+            cfg.clone()
+        };
+        let _ = save_config_to_disk(&snapshot);
     }
 
     pub fn is_expanded(&self) -> bool {
@@ -82,12 +200,13 @@ impl OverlayManager {
 
         let old_hotkey = self.config.read().hotkey.clone();
         if old_hotkey.eq_ignore_ascii_case(&hotkey) {
-            let mut cfg = self.config.write();
-            cfg.hotkey = hotkey;
-            let snapshot = cfg.clone();
-            drop(cfg);
+            let snapshot = {
+                let mut cfg = self.config.write();
+                cfg.hotkey = hotkey;
+                cfg.clone()
+            };
             save_config_to_disk(&snapshot)?;
-            return Ok(snapshot);
+            return Ok(snapshot.overlay_view());
         }
 
         let gs = app.global_shortcut();
@@ -113,7 +232,7 @@ impl OverlayManager {
             cfg.clone()
         };
         save_config_to_disk(&snapshot)?;
-        Ok(snapshot)
+        Ok(snapshot.overlay_view())
     }
 
     pub fn set_position(
@@ -129,7 +248,7 @@ impl OverlayManager {
         };
         save_config_to_disk(&snapshot)?;
         self.apply_window_geometry(app)?;
-        Ok(snapshot)
+        Ok(snapshot.overlay_view())
     }
 
     pub fn set_expanded(&self, app: &AppHandle, expanded: bool) -> Result<(), String> {
@@ -161,24 +280,29 @@ pub fn config_file_path() -> PathBuf {
         .join("config.json")
 }
 
-pub fn load_config_from_disk() -> OverlayConfig {
+pub fn load_config_from_disk() -> PersistedConfig {
     let path = config_file_path();
     let Ok(raw) = fs::read_to_string(&path) else {
-        return OverlayConfig::default();
+        return PersistedConfig::default();
     };
-    let Ok(mut cfg) = serde_json::from_str::<OverlayConfig>(&raw) else {
-        return OverlayConfig::default();
-    };
+    parse_persisted_config(&raw).unwrap_or_default()
+}
+
+pub fn parse_persisted_config(raw: &str) -> Result<PersistedConfig, String> {
+    let mut cfg = serde_json::from_str::<PersistedConfig>(raw)
+        .map_err(|e| format!("Failed to parse config: {}", e))?;
     if parse_hotkey(&cfg.hotkey).is_err() {
         cfg.hotkey = DEFAULT_HOTKEY.to_string();
     }
     if validate_position(&cfg.position).is_err() {
         cfg.position = DEFAULT_POSITION.to_string();
     }
-    cfg
+    // Always start unmuted on fresh launch
+    cfg.dsp.muted = false;
+    Ok(cfg)
 }
 
-pub fn save_config_to_disk(cfg: &OverlayConfig) -> Result<(), String> {
+pub fn save_config_to_disk(cfg: &PersistedConfig) -> Result<(), String> {
     let path = config_file_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {}", e))?;
@@ -186,6 +310,51 @@ pub fn save_config_to_disk(cfg: &OverlayConfig) -> Result<(), String> {
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize overlay config: {}", e))?;
     fs::write(&path, json).map_err(|e| format!("Failed to write overlay config: {}", e))
+}
+
+#[cfg(target_os = "windows")]
+pub fn apply_windows_startup(enabled: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve executable path: {}", e))?;
+        let exe_quoted = format!("\"{}\"", exe.display());
+        let status = Command::new("reg")
+            .args([
+                "add",
+                RUN_KEY,
+                "/v",
+                "myke",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &exe_quoted,
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Failed to run reg.exe: {}", e))?;
+        if !status.success() {
+            return Err("Failed to register myke in Windows Startup".to_string());
+        }
+    } else {
+        let _ = Command::new("reg")
+            .args(["delete", RUN_KEY, "/v", "myke", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to run reg.exe: {}", e))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_windows_startup(_enabled: bool) -> Result<(), String> {
+    Ok(())
 }
 
 pub fn parse_hotkey(hotkey: &str) -> Result<Shortcut, String> {
@@ -516,5 +685,46 @@ mod tests {
             compute_normalized_physical_position(0, 0, 1920, 1040, 360, 112, f64::NAN, f64::INFINITY),
             ((1920 - 360) / 2, (1040 - 112) / 2)
         );
+    }
+
+    #[test]
+    fn persisted_config_backward_compat_deserializes_legacy_json() {
+        // Legacy config.json only contained hotkey and position
+        let legacy = r#"{"hotkey":"Alt+M","position":"top-center"}"#;
+        let cfg = parse_persisted_config(legacy).expect("parse legacy config");
+        assert_eq!(cfg.hotkey, "Alt+M");
+        assert_eq!(cfg.position, "top-center");
+        assert_eq!(cfg.dsp.gain_db, DspSettings::default().gain_db);
+        assert_eq!(cfg.dsp.hpf_hz, DspSettings::default().hpf_hz);
+        assert!(!cfg.dsp.muted);
+        assert!(cfg.output_device.is_none());
+        assert!(cfg.pairing_token.is_none());
+        assert!(!cfg.launch_at_startup);
+        assert!(!cfg.start_hidden);
+    }
+
+    #[test]
+    fn persisted_config_roundtrips_full_fields_and_clears_muted() {
+        let mut orig = PersistedConfig::default();
+        orig.dsp.gain_db = 6.5;
+        orig.dsp.hpf_hz = 120;
+        orig.dsp.muted = true; // should be cleared on load
+        orig.output_device = Some("CABLE Input (VB-Audio Virtual Cable)".to_string());
+        orig.pairing_token = Some("AbCd1234".to_string());
+        orig.launch_at_startup = true;
+        orig.start_hidden = true;
+
+        let json = serde_json::to_string(&orig).expect("serialize persisted config");
+        let loaded = parse_persisted_config(&json).expect("deserialize persisted config");
+        assert!((loaded.dsp.gain_db - 6.5).abs() < 1e-5);
+        assert_eq!(loaded.dsp.hpf_hz, 120);
+        assert!(!loaded.dsp.muted, "muted should always reset to false on launch");
+        assert_eq!(
+            loaded.output_device.as_deref(),
+            Some("CABLE Input (VB-Audio Virtual Cable)")
+        );
+        assert_eq!(loaded.pairing_token.as_deref(), Some("AbCd1234"));
+        assert!(loaded.launch_at_startup);
+        assert!(loaded.start_hidden);
     }
 }

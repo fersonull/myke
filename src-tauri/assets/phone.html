@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#121418" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="myke" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icon.png" />
   <title>myke — pocket mic</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -888,7 +891,15 @@
   <script>
     (() => {
       const params = new URLSearchParams(location.search);
-      const token = params.get("token") || "";
+      const TOKEN_KEY = "myke.token";
+      const urlToken = params.get("token");
+      let token = "";
+      if (urlToken) {
+        token = urlToken;
+        try { localStorage.setItem(TOKEN_KEY, urlToken); } catch {}
+      } else {
+        try { token = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
+      }
       const pager = document.getElementById("pager");
       const pagerTrack = document.getElementById("pagerTrack");
       const dotPage0 = document.getElementById("dotPage0");
@@ -1411,6 +1422,8 @@
               active = false;
               muted = false;
               wsConnected = false;
+              token = "";
+              try { localStorage.removeItem(TOKEN_KEY); } catch {}
               clearInterval(pingTimer);
               if (stream) {
                 stream.getTracks().forEach(t => t.stop());

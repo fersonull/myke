@@ -1,7 +1,9 @@
+pub mod cues;
 pub mod dsp;
 pub mod jitter;
 pub mod output;
 
+use crate::audio::cues::CuePlayer;
 use crate::audio::dsp::{DspChain, FRAME_SIZE};
 use crate::audio::jitter::{create_jitter_buffer, JitterConsumer};
 use crate::audio::output::TestToneTrigger;
@@ -56,14 +58,19 @@ pub struct AudioEngine {
     target_buffer_ms: Arc<AtomicU32>,
     output_cmd_tx: Sender<OutputCmd>,
     test_tone: Arc<TestToneTrigger>,
+    cue_player: CuePlayer,
 }
 
 impl AudioEngine {
     pub fn new(
         phone_muted: Arc<AtomicBool>,
         asr_audio_tx: Option<mpsc::SyncSender<(Vec<f32>, f32)>>,
+        mut initial_settings: DspSettings,
+        initial_device: Option<String>,
     ) -> Self {
-        let settings = Arc::new(RwLock::new(DspSettings::default()));
+        initial_settings.muted = false;
+        let initial_buf_ms = initial_settings.buffer_ms.clamp(20, 120);
+        let settings = Arc::new(RwLock::new(initial_settings));
         let connected = Arc::new(AtomicBool::new(false));
         let rtt_ms = Arc::new(AtomicU32::new(0));
         let active_device = Arc::new(RwLock::new(String::new()));
@@ -83,7 +90,7 @@ impl AudioEngine {
         }));
 
         let (mut jitter_prod, jitter_cons, target_buffer_ms, dropped_frames) =
-            create_jitter_buffer(40);
+            create_jitter_buffer(initial_buf_ms);
         let shared_cons = Arc::new(Mutex::new(jitter_cons));
 
         let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(128);
@@ -122,7 +129,12 @@ impl AudioEngine {
                     }
                 };
 
-                let (stream, _) = init_stream(None, &cons_for_out, &tone_for_out, &active_dev_clone);
+                let (stream, _) = init_stream(
+                    initial_device,
+                    &cons_for_out,
+                    &tone_for_out,
+                    &active_dev_clone,
+                );
                 _current_stream = stream;
                 let _ = init_tx.send(());
 
@@ -241,6 +253,7 @@ impl AudioEngine {
             target_buffer_ms,
             output_cmd_tx,
             test_tone,
+            cue_player: CuePlayer::new(),
         }
     }
 
@@ -285,5 +298,11 @@ impl AudioEngine {
         }
         self.test_tone.trigger();
         Ok(active)
+    }
+
+    /// Plays a short native WASAPI UI studio cue on the user's real physical output device
+    /// (never leaking into VB-Cable).
+    pub fn play_ui_cue(&self, kind: &str) {
+        self.cue_player.play(kind);
     }
 }

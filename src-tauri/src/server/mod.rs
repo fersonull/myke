@@ -23,6 +23,8 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 
 const PHONE_HTML: &str = include_str!("../../assets/phone.html");
+const APP_ICON_PNG: &[u8] = include_bytes!("../../icons/icon.png");
+pub const PWA_MANIFEST_JSON: &str = r##"{"name":"myke","short_name":"myke","start_url":"/","display":"standalone","background_color":"#121315","theme_color":"#121315","icons":[{"src":"/icon.png","sizes":"128x128","type":"image/png"}]}"##;
 pub const DEFAULT_PORT: u16 = 8443;
 
 #[derive(Debug, Clone)]
@@ -150,6 +152,7 @@ impl ServerState {
     pub fn new(
         audio_ingress: AudioIngress,
         initial_position: (String, f64, f64),
+        initial_token: Option<String>,
         overlay_cmd_cb: Option<OverlayCommandCallback>,
     ) -> Self {
         let ifaces = list_lan_interfaces();
@@ -158,9 +161,13 @@ impl ServerState {
             .map(|i| i.ip.clone())
             .unwrap_or_else(|| "127.0.0.1".to_string());
         let (control_tx, _) = broadcast::channel(64);
+        let token = initial_token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(generate_token);
 
         Self {
-            token: Arc::new(RwLock::new(generate_token())),
+            token: Arc::new(RwLock::new(token)),
             selected_ip: Arc::new(RwLock::new(default_ip)),
             port: DEFAULT_PORT,
             phone_status: Arc::new(RwLock::new(PhoneStatus::default())),
@@ -251,6 +258,8 @@ pub async fn start_https_server(state: ServerState) -> Result<()> {
 
     let app = Router::new()
         .route("/", get(serve_phone_page))
+        .route("/manifest.webmanifest", get(serve_manifest))
+        .route("/icon.png", get(serve_icon))
         .route("/ws", get(ws_handler))
         .with_state(state.clone());
 
@@ -264,6 +273,20 @@ pub async fn start_https_server(state: ServerState) -> Result<()> {
 
 async fn serve_phone_page() -> Html<&'static str> {
     Html(PHONE_HTML)
+}
+
+async fn serve_manifest() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/manifest+json")],
+        PWA_MANIFEST_JSON,
+    )
+}
+
+async fn serve_icon() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/png")],
+        APP_ICON_PNG,
+    )
 }
 
 async fn ws_handler(
@@ -498,9 +521,15 @@ mod tests {
         let (pcm_tx, _pcm_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(4);
         let connected = Arc::new(AtomicBool::new(true));
         let ingress = AudioIngress::for_test(pcm_tx, connected.clone());
-        let state = ServerState::new(ingress, ("bottom-center".to_string(), 0.5, 1.0), None);
+        let state = ServerState::new(
+            ingress,
+            ("bottom-center".to_string(), 0.5, 1.0),
+            Some("Persisted1".to_string()),
+            None,
+        );
         let mut rx = state.control_tx.subscribe();
 
+        assert_eq!(state.token.read().as_str(), "Persisted1");
         let old_token = state.token.read().clone();
         let old_conn_id = state.active_conn_id.load(Ordering::SeqCst);
         {
@@ -523,5 +552,19 @@ mod tests {
 
         let msg = rx.try_recv().expect("should broadcast sessionRevoked");
         assert_eq!(msg, r#"{"type":"sessionRevoked"}"#);
+    }
+
+    #[test]
+    fn pwa_manifest_is_valid_json_with_expected_fields() {
+        let v: serde_json::Value =
+            serde_json::from_str(PWA_MANIFEST_JSON).expect("valid manifest json");
+        assert_eq!(v["name"], "myke");
+        assert_eq!(v["short_name"], "myke");
+        assert_eq!(v["start_url"], "/");
+        assert_eq!(v["display"], "standalone");
+        assert_eq!(v["background_color"], "#121315");
+        assert_eq!(v["theme_color"], "#121315");
+        assert_eq!(v["icons"][0]["src"], "/icon.png");
+        assert!(!APP_ICON_PNG.is_empty());
     }
 }

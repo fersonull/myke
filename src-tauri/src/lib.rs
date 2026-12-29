@@ -7,7 +7,7 @@ mod tray;
 
 use asr::AsrManager;
 use audio::AudioEngine;
-use overlay::{OverlayConfig, OverlayManager, OverlayToggledPayload};
+use overlay::{OverlayConfig, OverlayManager, OverlayToggledPayload, StartupConfig};
 use serde::Serialize;
 use server::{start_https_server, ServerState};
 use state::{AsrStatus, AudioDeviceInfo, DspSettings, PairingInfo, PhoneStatus};
@@ -38,7 +38,9 @@ fn get_pairing_info(state: State<'_, AppState>) -> PairingInfo {
 
 #[tauri::command]
 fn regenerate_token(state: State<'_, AppState>) -> PairingInfo {
-    state.server.regenerate_token()
+    let info = state.server.regenerate_token();
+    state.overlay.save_pairing_token(info.token.clone());
+    info
 }
 
 #[tauri::command]
@@ -59,6 +61,7 @@ fn get_dsp_settings(state: State<'_, AppState>) -> DspSettings {
 #[tauri::command]
 fn set_dsp_settings(state: State<'_, AppState>, settings: DspSettings) {
     let muted = settings.muted;
+    state.overlay.save_dsp(settings.clone());
     state.audio.update_settings(settings);
     state.server.send_mute_to_phone(muted);
 }
@@ -75,12 +78,21 @@ fn get_active_device(state: State<'_, AppState>) -> String {
 
 #[tauri::command]
 fn select_audio_device(state: State<'_, AppState>, name: String) -> String {
-    state.audio.select_device(Some(name))
+    let resolved = state.audio.select_device(Some(name));
+    if !resolved.is_empty() && resolved != "Unavailable" {
+        state.overlay.save_output_device(Some(resolved.clone()));
+    }
+    resolved
 }
 
 #[tauri::command]
 fn play_test_tone(state: State<'_, AppState>) -> Result<String, String> {
     state.audio.play_test_tone()
+}
+
+#[tauri::command]
+fn play_ui_cue(state: State<'_, AppState>, kind: String) {
+    state.audio.play_ui_cue(&kind);
 }
 
 #[tauri::command]
@@ -138,6 +150,22 @@ fn set_overlay_expanded(
 #[tauri::command]
 fn hide_overlay(app: AppHandle) {
     set_overlay_visibility(&app, false, false);
+}
+
+#[tauri::command]
+fn get_startup_config(state: State<'_, AppState>) -> StartupConfig {
+    state.overlay.get_startup_config()
+}
+
+#[tauri::command]
+fn set_startup_config(
+    state: State<'_, AppState>,
+    launch_at_startup: bool,
+    start_hidden: bool,
+) -> Result<StartupConfig, String> {
+    state
+        .overlay
+        .set_startup_config(launch_at_startup, start_hidden)
 }
 
 /// Shows or hides the desktop overlay without modifying mic mute state,
@@ -224,10 +252,28 @@ pub fn run() {
 
             let phone_muted = Arc::new(AtomicBool::new(false));
             let (asr, asr_tx) = AsrManager::new(handle.clone());
-            let audio = AudioEngine::new(phone_muted.clone(), Some(asr_tx));
             let overlay = OverlayManager::load();
-            let init_pos_str = overlay.get_config().position;
+            let persisted = overlay.get_persisted_config();
+            let audio = AudioEngine::new(
+                phone_muted.clone(),
+                Some(asr_tx),
+                persisted.dsp.clone(),
+                persisted.output_device.clone(),
+            );
+            let init_pos_str = persisted.position.clone();
             let (init_x, init_y) = overlay::anchor_normalized_coords(&init_pos_str);
+            let pairing_token = match persisted
+                .pairing_token
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+            {
+                Some(existing) => existing,
+                None => {
+                    let fresh = server::generate_token();
+                    overlay.save_pairing_token(fresh.clone());
+                    fresh
+                }
+            };
 
             let handle_for_overlay = handle.clone();
             let overlay_cb: server::OverlayCommandCallback =
@@ -285,12 +331,21 @@ pub fn run() {
             let server = ServerState::new(
                 audio.ingress.clone(),
                 (init_pos_str, init_x, init_y),
+                Some(pairing_token),
                 Some(overlay_cb),
             );
 
             // Anchor overlay pill on primary monitor and register configured global hotkey
             let _ = overlay.apply_window_geometry(&handle);
             overlay.register_initial_hotkey(&handle);
+
+            // Boot silently in the tray if start_hidden is enabled
+            if persisted.start_hidden {
+                if let Some(w) = handle.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+                server.set_overlay_visible_state(false);
+            }
 
             // Spawn local HTTPS + WSS server
             let server_for_task = server.clone();
@@ -336,6 +391,7 @@ pub fn run() {
             get_active_device,
             select_audio_device,
             play_test_tone,
+            play_ui_cue,
             get_asr_status,
             set_asr_enabled,
             select_asr_model,
@@ -344,6 +400,8 @@ pub fn run() {
             set_overlay_position,
             set_overlay_expanded,
             hide_overlay,
+            get_startup_config,
+            set_startup_config,
         ])
         .run(tauri::generate_context!())
         .expect("error while running myke");

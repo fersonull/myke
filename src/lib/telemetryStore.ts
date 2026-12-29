@@ -17,6 +17,7 @@ const DEFAULT_TELEMETRY: TelemetrySnapshot = {
 let current: TelemetrySnapshot = DEFAULT_TELEMETRY;
 const gateListeners = new Set<(open: boolean) => void>();
 const dbListeners = new Set<(db: number) => void>();
+const telemetryListeners = new Set<(snap: TelemetrySnapshot) => void>();
 
 export function getTelemetry(): TelemetrySnapshot {
   return current;
@@ -31,6 +32,14 @@ export function publishTelemetry(next: TelemetrySnapshot): void {
   }
 
   dbListeners.forEach((fn) => fn(next.outputRmsDb));
+  telemetryListeners.forEach((fn) => fn(next));
+}
+
+export function subscribeTelemetry(listener: (snap: TelemetrySnapshot) => void): () => void {
+  telemetryListeners.add(listener);
+  return () => {
+    telemetryListeners.delete(listener);
+  };
 }
 
 export function subscribeGateOpen(listener: (open: boolean) => void): () => void {

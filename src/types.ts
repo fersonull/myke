@@ -62,6 +62,11 @@ export interface OverlayConfig {
   position: string;
 }
 
+export interface StartupConfig {
+  launchAtStartup: boolean;
+  startHidden: boolean;
+}
+
 export interface OverlayToggledEvent {
   visible: boolean;
   muted: boolean;

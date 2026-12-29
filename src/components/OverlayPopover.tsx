@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { getTelemetry, subscribeGateOpen, subscribeOutputDb } from "../lib/telemetryStore";
+import {
+  getTelemetry,
+  subscribeGateOpen,
+  subscribeOutputDb,
+  subscribeTelemetry,
+} from "../lib/telemetryStore";
 import { BarSlider } from "./BarSlider";
 import { CustomSelect } from "./CustomSelect";
 import type {
@@ -10,6 +15,7 @@ import type {
   PairingInfo,
   PhoneStatus,
   PopoverTab,
+  StartupConfig,
 } from "../types";
 
 interface OverlayPopoverProps {
@@ -21,9 +27,11 @@ interface OverlayPopoverProps {
   devices: AudioDeviceInfo[];
   activeDevice: string;
   overlayConfig: OverlayConfig;
+  startupConfig: StartupConfig;
   recordingHotkey: boolean;
   soundCuesEnabled: boolean;
   onToggleSoundCues: () => void;
+  onUpdateStartupConfig: (patch: Partial<StartupConfig>) => Promise<void>;
   onChangeTab: (tab: Exclude<PopoverTab, null>) => void;
   onClose: () => void;
   onTransitionEnd?: () => void;
@@ -65,6 +73,72 @@ function SignalDbReadout() {
   }, []);
 
   return <span ref={spanRef} class="control-value mono">-∞ dB</span>;
+}
+
+/** Isolated 400ms-throttled link health strip (zero 30Hz re-renders on OverlayPopover). */
+function LinkHealth({ connected }: { connected: boolean }) {
+  const [stats, setStats] = useState(() => {
+    const t = getTelemetry();
+    return {
+      rttMs: t.rttMs,
+      bufferMs: t.bufferMs,
+      droppedFrames: t.droppedFrames,
+      recentDrop: false,
+    };
+  });
+
+  const lastUpdateRef = useRef(0);
+  const lastDropsRef = useRef(getTelemetry().droppedFrames);
+  const lastDropAtRef = useRef(0);
+
+  useEffect(() => {
+    return subscribeTelemetry((snap) => {
+      const now = performance.now();
+      if (snap.droppedFrames > lastDropsRef.current) {
+        lastDropAtRef.current = now;
+      }
+      lastDropsRef.current = snap.droppedFrames;
+
+      if (now - lastUpdateRef.current < 400) return;
+      lastUpdateRef.current = now;
+
+      const recentDrop = lastDropAtRef.current > 0 && now - lastDropAtRef.current < 5000;
+      setStats({
+        rttMs: snap.rttMs,
+        bufferMs: snap.bufferMs,
+        droppedFrames: snap.droppedFrames,
+        recentDrop,
+      });
+    });
+  }, []);
+
+  const dotClass = !connected
+    ? "status-dot"
+    : stats.rttMs > 120
+    ? "status-dot live"
+    : stats.rttMs >= 60 || stats.recentDrop
+    ? "status-dot warn"
+    : "status-dot nominal";
+
+  return (
+    <div class="link-health" aria-label="Connection health">
+      <span class={dotClass} aria-hidden="true" />
+      <div class="link-health-metrics">
+        <span class="lh-item">
+          <span class="lh-key">RTT</span>
+          <span class="lh-val mono">{connected && stats.rttMs > 0 ? `${stats.rttMs} ms` : "-- ms"}</span>
+        </span>
+        <span class="lh-item">
+          <span class="lh-key">Buffer</span>
+          <span class="lh-val mono">{connected ? `${Math.round(stats.bufferMs)} ms` : "-- ms"}</span>
+        </span>
+        <span class="lh-item">
+          <span class="lh-key">Drops</span>
+          <span class="lh-val mono">{connected ? stats.droppedFrames : 0}</span>
+        </span>
+      </div>
+    </div>
+  );
 }
 
 function formatHotkeyDisplay(hotkey: string): string {
@@ -129,9 +203,11 @@ export function OverlayPopover({
   devices,
   activeDevice,
   overlayConfig,
+  startupConfig,
   recordingHotkey,
   soundCuesEnabled,
   onToggleSoundCues,
+  onUpdateStartupConfig,
   onChangeTab,
   onClose,
   onTransitionEnd,
@@ -339,6 +415,9 @@ export function OverlayPopover({
             </div>
           ) : (
             <div key="tab-settings" class="tab-content settings-view">
+              {/* Connection Latency & Health Strip */}
+              <LinkHealth connected={phone.connected} />
+
               {/* Output Device & Test Tone */}
               <div class="well-group">
                 <div class="group-header">
@@ -579,6 +658,43 @@ export function OverlayPopover({
                     aria-label="Sound cues"
                     aria-pressed={soundCuesEnabled}
                     onClick={onToggleSoundCues}
+                  />
+                </div>
+              </div>
+
+              {/* System & Startup */}
+              <div class="well-group">
+                <div class="group-header">
+                  <span class="section-label">System</span>
+                </div>
+
+                <div class="control-row-inline">
+                  <span>Start with Windows</span>
+                  <button
+                    type="button"
+                    class={`switch ${startupConfig.launchAtStartup ? "on" : ""}`}
+                    aria-label="Start with Windows"
+                    aria-pressed={startupConfig.launchAtStartup}
+                    onClick={() =>
+                      void onUpdateStartupConfig({
+                        launchAtStartup: !startupConfig.launchAtStartup,
+                      })
+                    }
+                  />
+                </div>
+
+                <div class="control-row-inline">
+                  <span>Start hidden in tray</span>
+                  <button
+                    type="button"
+                    class={`switch ${startupConfig.startHidden ? "on" : ""}`}
+                    aria-label="Start hidden in tray"
+                    aria-pressed={startupConfig.startHidden}
+                    onClick={() =>
+                      void onUpdateStartupConfig({
+                        startHidden: !startupConfig.startHidden,
+                      })
+                    }
                   />
                 </div>
               </div>
