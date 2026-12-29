@@ -72,6 +72,13 @@ export function App() {
   const transitionGenRef = useRef(0);
   const closeTimerRef = useRef<number | null>(null);
 
+  // Idle auto-clear timer (4500ms after mouse leaves while popover is open & not recording)
+  const hoveredRef = useRef(false);
+  const recordingHotkeyRef = useRef(false);
+  const idleTimerRef = useRef<number | null>(null);
+
+  recordingHotkeyRef.current = recordingHotkey;
+
   // Toast timers & sequence guard
   const toastIdRef = useRef(0);
   const toastHideTimerRef = useRef<number | null>(null);
@@ -119,6 +126,13 @@ export function App() {
     }, 1800);
   }, []);
 
+  const clearIdleTimer = useCallback(() => {
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+  }, []);
+
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
@@ -130,15 +144,61 @@ export function App() {
     (gen: number) => {
       if (transitionGenRef.current !== gen) return;
       clearCloseTimer();
+      clearIdleTimer();
       setMountedTab(null);
       void invoke("set_overlay_expanded", { expanded: false });
     },
-    [clearCloseTimer]
+    [clearCloseTimer, clearIdleTimer]
   );
+
+  const closePopover = useCallback(
+    (immediate = false) => {
+      clearCloseTimer();
+      clearIdleTimer();
+      setRecordingHotkey(false);
+      if (mountedTabRef.current === null) return;
+
+      const gen = ++transitionGenRef.current;
+      if (immediate) {
+        setPopoverOpen(false);
+        setMountedTab(null);
+        void invoke("set_overlay_expanded", { expanded: false });
+        return;
+      }
+
+      // Fade out first, then shrink window after transition completes
+      setPopoverOpen(false);
+      closeTimerRef.current = window.setTimeout(() => {
+        finishClose(gen);
+      }, 150);
+    },
+    [clearCloseTimer, clearIdleTimer, finishClose]
+  );
+
+  const scheduleIdleClose = useCallback(() => {
+    clearIdleTimer();
+    if (!popoverOpenRef.current || hoveredRef.current || recordingHotkeyRef.current) return;
+    idleTimerRef.current = window.setTimeout(() => {
+      idleTimerRef.current = null;
+      if (popoverOpenRef.current && !hoveredRef.current && !recordingHotkeyRef.current) {
+        closePopover();
+      }
+    }, 4500);
+  }, [clearIdleTimer, closePopover]);
+
+  // Cancel idle timer while recording keybind; re-arm if finished while unhovered
+  useEffect(() => {
+    if (!popoverOpen || recordingHotkey) {
+      clearIdleTimer();
+    } else if (!hoveredRef.current) {
+      scheduleIdleClose();
+    }
+  }, [popoverOpen, recordingHotkey, clearIdleTimer, scheduleIdleClose]);
 
   const openOrSwitchTab = useCallback(
     async (nextTab: Exclude<PopoverTab, null>) => {
       clearCloseTimer();
+      clearIdleTimer();
       const gen = ++transitionGenRef.current;
 
       // Already open: switch tab directly with zero window resize or opacity toggle
@@ -171,30 +231,7 @@ export function App() {
         });
       });
     },
-    [clearCloseTimer]
-  );
-
-  const closePopover = useCallback(
-    (immediate = false) => {
-      clearCloseTimer();
-      setRecordingHotkey(false);
-      if (mountedTabRef.current === null) return;
-
-      const gen = ++transitionGenRef.current;
-      if (immediate) {
-        setPopoverOpen(false);
-        setMountedTab(null);
-        void invoke("set_overlay_expanded", { expanded: false });
-        return;
-      }
-
-      // Fade out first, then shrink window after transition completes
-      setPopoverOpen(false);
-      closeTimerRef.current = window.setTimeout(() => {
-        finishClose(gen);
-      }, 150);
-    },
-    [clearCloseTimer, finishClose]
+    [clearCloseTimer, clearIdleTimer]
   );
 
   const refreshDevices = useCallback(async () => {
@@ -309,11 +346,12 @@ export function App() {
 
     return () => {
       clearCloseTimer();
+      clearIdleTimer();
       if (toastHideTimerRef.current !== null) window.clearTimeout(toastHideTimerRef.current);
       if (toastUnmountTimerRef.current !== null) window.clearTimeout(toastUnmountTimerRef.current);
       unlisteners.forEach((p) => p.then((fn) => fn()));
     };
-  }, [clearCloseTimer, closePopover, openOrSwitchTab, refreshDevices, showToast]);
+  }, [clearCloseTimer, clearIdleTimer, closePopover, openOrSwitchTab, refreshDevices, showToast]);
 
   // Studio sound cues on genuine connection transitions
   useEffect(() => {
@@ -463,7 +501,23 @@ export function App() {
   );
 
   return (
-    <div class={`overlay-root ${isTop ? "anchor-top" : "anchor-bottom"}`}>
+    <div
+      class={`overlay-root ${isTop ? "anchor-top" : "anchor-bottom"}`}
+      onMouseEnter={() => {
+        hoveredRef.current = true;
+        clearIdleTimer();
+      }}
+      onMouseLeave={() => {
+        hoveredRef.current = false;
+        scheduleIdleClose();
+      }}
+      onPointerDown={() => {
+        clearIdleTimer();
+      }}
+      onKeyDown={() => {
+        clearIdleTimer();
+      }}
+    >
       {isTop ? (
         <>
           {pillEl}

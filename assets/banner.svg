@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="myke. — Local wireless phone microphone for Windows">
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#171a20" />
+      <stop offset="55%" stop-color="#111317" />
+      <stop offset="100%" stop-color="#0d0f13" />
+    </linearGradient>
+    <radialGradient id="studio-sheen" cx="50%" cy="22%" r="62%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.065" />
+      <stop offset="55%" stop-color="#30a46c" stop-opacity="0.025" />
+      <stop offset="100%" stop-color="#111317" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="wordmark-ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#a9b1be" />
+    </linearGradient>
+    <radialGradient id="tally-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#e5484d" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#e5484d" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="wave-fade-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2c313b" stop-opacity="0.15" />
+      <stop offset="65%" stop-color="#3a414e" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#30a46c" stop-opacity="0.82" />
+    </linearGradient>
+    <linearGradient id="wave-fade-r" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0%" stop-color="#2c313b" stop-opacity="0.15" />
+      <stop offset="65%" stop-color="#3a414e" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#30a46c" stop-opacity="0.82" />
+    </linearGradient>
+  </defs>
+
+  <!-- Anodized chassis -->
+  <rect x="0.5" y="0.5" width="1199" height="299" rx="24" fill="url(#bg-grad)" stroke="#262a33" stroke-width="1" />
+  <rect x="1.5" y="1.5" width="1197" height="297" rx="23" fill="url(#studio-sheen)" />
+  <line x1="32" y1="1.5" x2="1168" y2="1.5" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1" />
+
+  <!-- Subtle center acoustic reference hairline -->
+  <line x1="92" y1="136" x2="394" y2="136" stroke="#ffffff" stroke-opacity="0.045" stroke-width="1" />
+  <line x1="806" y1="136" x2="1108" y2="136" stroke="#ffffff" stroke-opacity="0.045" stroke-width="1" />
+
+  <!-- Left symmetric acoustic waveform bars -->
+  <g fill="url(#wave-fade-l)">
+    <rect x="112" y="130" width="4" height="12" rx="2" />
+    <rect x="130" y="124" width="4" height="24" rx="2" />
+    <rect x="148" y="127" width="4" height="18" rx="2" />
+    <rect x="166" y="118" width="4" height="36" rx="2" />
+    <rect x="184" y="122" width="4" height="28" rx="2" />
+    <rect x="202" y="110" width="4" height="52" rx="2" />
+    <rect x="220" y="116" width="4" height="40" rx="2" />
+    <rect x="238" y="102" width="4" height="68" rx="2" />
+    <rect x="256" y="112" width="4" height="48" rx="2" />
+    <rect x="274" y="96" width="4" height="80" rx="2" />
+    <rect x="292" y="106" width="4" height="60" rx="2" />
+    <rect x="310" y="114" width="4" height="44" rx="2" />
+    <rect x="328" y="100" width="4" height="72" rx="2" />
+    <rect x="346" y="118" width="4" height="36" rx="2" />
+    <rect x="364" y="124" width="4" height="24" rx="2" />
+  </g>
+
+  <!-- Right symmetric acoustic waveform bars -->
+  <g fill="url(#wave-fade-r)">
+    <rect x="832" y="124" width="4" height="24" rx="2" />
+    <rect x="850" y="118" width="4" height="36" rx="2" />
+    <rect x="868" y="100" width="4" height="72" rx="2" />
+    <rect x="886" y="114" width="4" height="44" rx="2" />
+    <rect x="904" y="106" width="4" height="60" rx="2" />
+    <rect x="922" y="96" width="4" height="80" rx="2" />
+    <rect x="940" y="112" width="4" height="48" rx="2" />
+    <rect x="958" y="102" width="4" height="68" rx="2" />
+    <rect x="976" y="116" width="4" height="40" rx="2" />
+    <rect x="994" y="110" width="4" height="52" rx="2" />
+    <rect x="1012" y="122" width="4" height="28" rx="2" />
+    <rect x="1030" y="118" width="4" height="36" rx="2" />
+    <rect x="1048" y="127" width="4" height="18" rx="2" />
+    <rect x="1066" y="124" width="4" height="24" rx="2" />
+    <rect x="1084" y="130" width="4" height="12" rx="2" />
+  </g>
+
+  <!-- Subtle glow behind crimson tally period -->
+  <circle cx="716" cy="156" r="24" fill="url(#tally-glow)" />
+
+  <!-- Bold geometric wordmark: myke. -->
+  <text
+    x="600"
+    y="164"
+    text-anchor="middle"
+    font-family="'Space Grotesk', 'Plus Jakarta Sans', 'Bahnschrift', 'Segoe UI Variable Display', -apple-system, BlinkMacSystemFont, sans-serif"
+    font-size="92"
+    font-weight="700"
+    letter-spacing="-4.5"
+  >
+    <tspan fill="url(#wordmark-ink)">myke</tspan><tspan fill="#e5484d" letter-spacing="0">.</tspan>
+  </text>
+
+  <!-- Clean 1-line subtitle -->
+  <text
+    x="600"
+    y="214"
+    text-anchor="middle"
+    font-family="'Plus Jakarta Sans', 'Segoe UI Variable', -apple-system, BlinkMacSystemFont, sans-serif"
+    font-size="20"
+    font-weight="500"
+    letter-spacing="0.2"
+    fill="#8b92a0"
+  >
+    Local wireless phone microphone for Windows
+  </text>
+</svg>

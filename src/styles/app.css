@@ -35,7 +35,7 @@
 
   /* Typography */
   --font-display: "Space Grotesk", "Syne", "Outfit", "Bahnschrift", "Segoe UI Variable Display", "Avenir Next", "SF Pro Display", system-ui, sans-serif;
-  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Segoe UI Variable", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", ui-monospace, Consolas, monospace;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
@@ -220,11 +220,11 @@ input:focus-visible {
   text-shadow: 0 0 8px rgba(48, 164, 108, 0.55);
 }
 
-/* Compact Floating Pill Bar (344 x 56 inside 360 x 76 window) */
+/* Compact Floating Pill Bar (matched 372 x 56 inside 388px window) */
 .pill-bar {
-  width: 344px;
+  width: 372px;
   height: 56px;
-  padding: 0 10px 0 12px;
+  padding: 0 10px 0 14px;
   border-radius: 999px;
   background: var(--surface-sheen);
   border: 1px solid var(--border-hairline);
@@ -421,14 +421,14 @@ input:focus-visible {
   50% { opacity: 0.45; transform: scale(0.82); }
 }
 
-/* Expandable Popover Panel (fixed 424 x 396 inside 440 x 488 window — zero height jump on tab switch) */
+/* Expandable Popover Panel (matched 372 x 396 inside 388 x 488 window) */
 .popover-panel {
-  width: 424px;
+  width: 372px;
   height: 396px;
   background: var(--surface-sheen);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--bevel-top), 0 14px 32px rgba(0, 0, 0, 0.54);
-  border-radius: 14px;
+  border-radius: 20px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -542,10 +542,10 @@ input:focus-visible {
   width: 152px;
   height: 152px;
   flex-shrink: 0;
-  border-radius: 10px;
+  border-radius: 14px;
   overflow: hidden;
   background: #f4f5f7;
-  padding: 8px;
+  padding: 9px;
   border: 1px solid var(--border-hairline);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
 }
@@ -565,16 +565,11 @@ input:focus-visible {
   max-width: 100%;
 }
 
-.qr-hint {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.4;
+.qr-loading {
+  text-align: center;
+  font-size: 12px;
   color: var(--ink-tertiary);
-}
-
-.qr-hint strong {
-  color: var(--ink-secondary);
-  font-weight: 500;
+  padding: 24px 0;
 }
 
 .qr-iface-row {
@@ -610,8 +605,8 @@ input:focus-visible {
 .well-group {
   background: rgba(11, 12, 14, 0.36);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: 14px;
+  padding: 11px 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -679,9 +674,9 @@ input:focus-visible {
 
 .cselect-trigger {
   width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 12px;
   background: #14161a;
   border: 1px solid #282c34;
   box-shadow: var(--bevel-top);
@@ -731,7 +726,7 @@ input:focus-visible {
   z-index: 30;
   background: #181b20;
   border: 1px solid #323742;
-  border-radius: 9px;
+  border-radius: 12px;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   padding: 4px;
   max-height: 176px;
@@ -763,7 +758,7 @@ input:focus-visible {
 .cselect-option {
   width: 100%;
   border: none;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink-secondary);
   font-family: inherit;
@@ -815,11 +810,11 @@ input:focus-visible {
   border-radius: 999px;
 }
 
-/* Buttons */
+/* Buttons — soft pill radii */
 .btn {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
   border: 1px solid var(--border-hairline);
   background: var(--bg-control);
   box-shadow: var(--bevel-top);
@@ -847,8 +842,8 @@ input:focus-visible {
 }
 
 .btn-sm {
-  height: 26px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 11px;
   font-size: 11px;
 }
 
@@ -907,56 +902,76 @@ input:focus-visible {
   gap: 7px;
 }
 
-/* Tactile Fader */
-.fader {
-  -webkit-appearance: none;
-  appearance: none;
+/* Tactile Filled Progress-Bar Slider (Apple Control Center / Studio Hardware style) */
+.bar-slider {
+  position: relative;
   width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: linear-gradient(
-    to right,
-    var(--fader-fill, var(--ink-secondary)) 0%,
-    var(--fader-fill, var(--ink-secondary)) var(--pct, 50%),
-    var(--bg-screen) var(--pct, 50%),
-    var(--bg-screen) 100%
-  );
-  border: 1px solid var(--border-subtle);
-  outline: none;
-  cursor: pointer;
+  height: 32px;
+  border-radius: 10px;
+  background: #0d0f12;
+  border: 1px solid #242830;
+  box-shadow: var(--well-inset);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 11px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  transition: border-color 120ms var(--ease-out);
 }
 
-.fader.nominal {
-  --fader-fill: var(--signal-nominal);
+.bar-slider:hover,
+.bar-slider.dragging {
+  border-color: var(--border-strong);
 }
 
-.fader::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 11px;
-  height: 15px;
-  border-radius: 4px;
-  background: #e2e5eb;
-  border: 1px solid #0b0c0e;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  cursor: pointer;
-  transition: transform 80ms var(--ease-out), background-color 120ms var(--ease-out);
+.bar-slider:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
-.fader::-webkit-slider-thumb:hover {
-  background: #f4f6fa;
+.bar-slider-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: rgba(241, 242, 244, 0.13);
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+  transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out);
 }
 
-.fader::-webkit-slider-thumb:active {
-  transform: scale(1.08);
+.bar-slider.accent-nominal .bar-slider-fill,
+.bar-slider.dragging .bar-slider-fill {
+  background: rgba(48, 164, 108, 0.22);
+  border-right-color: rgba(48, 164, 108, 0.45);
 }
 
-/* Segmented Switches */
+.bar-slider-label {
+  position: relative;
+  z-index: 1;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  pointer-events: none;
+}
+
+.bar-slider-value {
+  position: relative;
+  z-index: 1;
+  font-size: 11px;
+  color: var(--ink-secondary);
+  pointer-events: none;
+}
+
+/* Segmented Switches — rounded pill capsules */
 .segmented {
   position: relative;
   display: inline-flex;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: 999px;
   background: var(--bg-screen);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--well-inset);
@@ -970,8 +985,9 @@ input:focus-visible {
   color: var(--ink-secondary);
   font-family: inherit;
   font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 5px;
+  font-weight: 500;
+  padding: 4px 11px;
+  border-radius: 999px;
   cursor: pointer;
   transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out),
     border-color 120ms var(--ease-out);
@@ -1014,7 +1030,7 @@ input:focus-visible {
   bottom: 2px;
   left: 2px;
   width: calc(50% - 2px);
-  border-radius: 5px;
+  border-radius: 999px;
   background: var(--bg-control-active);
   border: 1px solid var(--border-strong);
   box-shadow: var(--bevel-top);

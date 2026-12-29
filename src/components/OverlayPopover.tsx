@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { getTelemetry, subscribeGateOpen, subscribeOutputDb } from "../lib/telemetryStore";
+import { BarSlider } from "./BarSlider";
 import { CustomSelect } from "./CustomSelect";
 import type {
   AudioDeviceInfo,
@@ -64,11 +65,6 @@ function SignalDbReadout() {
   }, []);
 
   return <span ref={spanRef} class="control-value mono">-∞ dB</span>;
-}
-
-function pct(val: number, min: number, max: number): string {
-  const p = Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
-  return `${p.toFixed(1)}%`;
 }
 
 function formatHotkeyDisplay(hotkey: string): string {
@@ -158,7 +154,7 @@ export function OverlayPopover({
 
   const deviceOptions = devices.map((d) => ({
     value: d.name,
-    label: d.isVbCable ? `Virtual Mic · ${d.name}` : d.name,
+    label: d.name,
   }));
 
   const ifaceOptions = (pairing?.interfaces ?? []).map((iface) => ({
@@ -185,7 +181,7 @@ export function OverlayPopover({
         if (!["Control", "Shift", "Alt", "Meta", "OS"].includes(e.key)) {
           setHotkeyStatus({
             kind: "err",
-            text: "Use a modifier (Ctrl/Alt/Shift) + key, or F1–F12.",
+            text: "Use Ctrl/Alt/Shift + key, or F1–F12",
           });
         }
         return;
@@ -277,13 +273,13 @@ export function OverlayPopover({
           {tab === "qr" ? (
             <div key="tab-qr" class="tab-content qr-view">
               <div class="qr-status-row">
-                <span class="section-label">Phone link</span>
-                <span class="link-badge mono">
+                <span class="link-badge">
                   <span class={`status-dot ${phone.connected ? "nominal" : ""}`} />
-                  {phone.connected
-                    ? `Live · ${phone.rttMs > 0 ? `${phone.rttMs} ms` : phone.ip}`
-                    : "Waiting for phone"}
+                  <span>{phone.connected ? "Connected" : "Waiting"}</span>
                 </span>
+                {phone.connected && phone.rttMs > 0 && (
+                  <span class="control-value mono">{phone.rttMs} ms</span>
+                )}
               </div>
 
               {pairing ? (
@@ -294,9 +290,6 @@ export function OverlayPopover({
                       dangerouslySetInnerHTML={{ __html: pairing.qrSvg }}
                     />
                     <div class="qr-url mono">{pairing.url}</div>
-                    <p class="qr-hint">
-                      Same Wi-Fi required · Tap <strong>Advanced → Proceed</strong> once for local HTTPS
-                    </p>
                   </div>
 
                   <div class="qr-iface-row">
@@ -341,7 +334,7 @@ export function OverlayPopover({
                   </div>
                 </>
               ) : (
-                <div class="qr-hint">Loading local pairing server…</div>
+                <div class="qr-loading">Starting server…</div>
               )}
             </div>
           ) : (
@@ -349,14 +342,14 @@ export function OverlayPopover({
               {/* Output Device & Test Tone */}
               <div class="well-group">
                 <div class="group-header">
-                  <span class="section-label">Output target</span>
+                  <span class="section-label">Output</span>
                   {!hasVbCable && (
                     <button
                       class="link-warn"
                       type="button"
                       onClick={() => setShowVbHelp((v) => !v)}
                     >
-                      {showVbHelp ? "Hide VB-Cable guide" : "Install VB-Cable?"}
+                      {showVbHelp ? "Hide guide" : "VB-Cable setup"}
                     </button>
                   )}
                 </div>
@@ -373,7 +366,7 @@ export function OverlayPopover({
                     class={`btn btn-sm btn-test ${testing ? "playing" : ""}`}
                     type="button"
                     onClick={handleTest}
-                    title="Send a brief 440 Hz test chime to the active output device"
+                    title="Play 440 Hz test tone"
                   >
                     {testing ? "Tone" : "Test"}
                   </button>
@@ -382,9 +375,8 @@ export function OverlayPopover({
                 {showVbHelp && !hasVbCable && (
                   <div class="vb-guide">
                     <div>
-                      Install <strong>VB-Cable</strong> from <strong>vb-audio.com/Cable</strong>,
-                      pick <strong>CABLE Input</strong> here, and choose <strong>CABLE Output</strong> as
-                      your mic in Discord/Zoom/OBS.
+                      Install <strong>VB-Cable</strong>, pick <strong>CABLE Input</strong> here,
+                      and choose <strong>CABLE Output</strong> as your mic in Discord or OBS.
                     </div>
                     <button
                       class="btn btn-sm"
@@ -394,7 +386,7 @@ export function OverlayPopover({
                         setShowVbHelp(false);
                       }}
                     >
-                      Re-scan devices
+                      Re-scan
                     </button>
                   </div>
                 )}
@@ -403,35 +395,20 @@ export function OverlayPopover({
               {/* DSP Chain */}
               <div class="well-group">
                 <div class="group-header">
-                  <span class="section-label">DSP chain</span>
+                  <span class="section-label">Signal</span>
                   <SignalDbReadout />
                 </div>
 
-                <div class="control-row">
-                  <div class="control-label">
-                    <span>Input gain</span>
-                    <span class="control-value mono">
-                      {settings.gainDb >= 0
-                        ? `+${settings.gainDb.toFixed(1)}`
-                        : settings.gainDb.toFixed(1)}{" "}
-                      dB
-                    </span>
-                  </div>
-                  <input
-                    class="fader"
-                    type="range"
-                    min={-24}
-                    max={24}
-                    step={0.5}
-                    value={settings.gainDb}
-                    style={{ "--pct": pct(settings.gainDb, -24, 24) }}
-                    title="Double-click to reset to 0 dB"
-                    onDblClick={() => onUpdateSettings({ gainDb: 0 })}
-                    onInput={(e) =>
-                      onUpdateSettings({ gainDb: parseFloat(e.currentTarget.value) })
-                    }
-                  />
-                </div>
+                <BarSlider
+                  label="Input gain"
+                  valueText={`${settings.gainDb >= 0 ? `+${settings.gainDb.toFixed(1)}` : settings.gainDb.toFixed(1)} dB`}
+                  value={settings.gainDb}
+                  min={-24}
+                  max={24}
+                  step={0.5}
+                  defaultValue={0}
+                  onChange={(gainDb) => onUpdateSettings({ gainDb })}
+                />
 
                 <div class="control-row-inline">
                   <span>High-pass</span>
@@ -451,38 +428,28 @@ export function OverlayPopover({
 
                 <div class="control-row">
                   <div class="control-row-inline">
-                    <span>RNNoise denoise</span>
-                    <div class="inline-right">
-                      {settings.denoiseEnabled && (
-                        <span class="control-value mono">
-                          {Math.round(settings.denoiseMix * 100)}%
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        class={`switch ${settings.denoiseEnabled ? "on" : ""}`}
-                        aria-label="RNNoise denoise"
-                        aria-pressed={settings.denoiseEnabled}
-                        onClick={() =>
-                          onUpdateSettings({ denoiseEnabled: !settings.denoiseEnabled })
-                        }
-                      />
-                    </div>
+                    <span>RNNoise</span>
+                    <button
+                      type="button"
+                      class={`switch ${settings.denoiseEnabled ? "on" : ""}`}
+                      aria-label="RNNoise denoise"
+                      aria-pressed={settings.denoiseEnabled}
+                      onClick={() =>
+                        onUpdateSettings({ denoiseEnabled: !settings.denoiseEnabled })
+                      }
+                    />
                   </div>
                   {settings.denoiseEnabled && (
-                    <input
-                      class="fader nominal"
-                      type="range"
+                    <BarSlider
+                      label="Strength"
+                      valueText={`${Math.round(settings.denoiseMix * 100)}%`}
+                      value={settings.denoiseMix}
                       min={0}
                       max={1}
                       step={0.05}
-                      value={settings.denoiseMix}
-                      style={{ "--pct": pct(settings.denoiseMix, 0, 1) }}
-                      title="Double-click to reset to 85%"
-                      onDblClick={() => onUpdateSettings({ denoiseMix: 0.85 })}
-                      onInput={(e) =>
-                        onUpdateSettings({ denoiseMix: parseFloat(e.currentTarget.value) })
-                      }
+                      defaultValue={0.85}
+                      accent="nominal"
+                      onChange={(denoiseMix) => onUpdateSettings({ denoiseMix })}
                     />
                   )}
                 </div>
@@ -493,45 +460,33 @@ export function OverlayPopover({
                       <span>Noise gate</span>
                       {settings.gateEnabled && <GateLed />}
                     </div>
-                    <div class="inline-right">
-                      {settings.gateEnabled && (
-                        <span class="control-value mono">
-                          {settings.gateThresholdDb.toFixed(0)} dB
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        class={`switch ${settings.gateEnabled ? "on" : ""}`}
-                        aria-label="Noise gate"
-                        aria-pressed={settings.gateEnabled}
-                        onClick={() =>
-                          onUpdateSettings({ gateEnabled: !settings.gateEnabled })
-                        }
-                      />
-                    </div>
+                    <button
+                      type="button"
+                      class={`switch ${settings.gateEnabled ? "on" : ""}`}
+                      aria-label="Noise gate"
+                      aria-pressed={settings.gateEnabled}
+                      onClick={() =>
+                        onUpdateSettings({ gateEnabled: !settings.gateEnabled })
+                      }
+                    />
                   </div>
                   {settings.gateEnabled && (
-                    <input
-                      class="fader nominal"
-                      type="range"
+                    <BarSlider
+                      label="Threshold"
+                      valueText={`${settings.gateThresholdDb.toFixed(0)} dB`}
+                      value={settings.gateThresholdDb}
                       min={-60}
                       max={-12}
                       step={1}
-                      value={settings.gateThresholdDb}
-                      style={{ "--pct": pct(settings.gateThresholdDb, -60, -12) }}
-                      title="Double-click to reset to -42 dB"
-                      onDblClick={() => onUpdateSettings({ gateThresholdDb: -42 })}
-                      onInput={(e) =>
-                        onUpdateSettings({
-                          gateThresholdDb: parseFloat(e.currentTarget.value),
-                        })
-                      }
+                      defaultValue={-42}
+                      accent="nominal"
+                      onChange={(gateThresholdDb) => onUpdateSettings({ gateThresholdDb })}
                     />
                   )}
                 </div>
 
                 <div class="control-row-inline">
-                  <span>Voice limiter</span>
+                  <span>Limiter</span>
                   <button
                     type="button"
                     class={`switch ${settings.limiterEnabled ? "on" : ""}`}
@@ -544,7 +499,7 @@ export function OverlayPopover({
                 </div>
 
                 <div class="control-row-inline">
-                  <span>Jitter buffer</span>
+                  <span>Buffer</span>
                   <div class="segmented">
                     {[20, 40, 80].map((ms) => (
                       <button
@@ -568,7 +523,7 @@ export function OverlayPopover({
 
                 <div class="control-row">
                   <div class="control-row-inline">
-                    <span>Global keybind</span>
+                    <span>Keybind</span>
                     <div class="inline-right">
                       <span class="kbd-combo mono">
                         {recordingHotkey ? "Press keys…" : formatHotkeyDisplay(overlayConfig.hotkey)}
@@ -581,7 +536,7 @@ export function OverlayPopover({
                           onSetRecordingHotkey(!recordingHotkey);
                         }}
                       >
-                        {recordingHotkey ? "Cancel" : "Record keybind"}
+                        {recordingHotkey ? "Cancel" : "Record"}
                       </button>
                     </div>
                   </div>

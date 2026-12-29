@@ -1,6 +1,8 @@
-# myke.
+<p align="center">
+  <img src="assets/banner.svg" alt="myke" width="100%" />
+</p>
 
-A lightweight, local-only phone-to-PC virtual microphone for Windows. Stream 48 kHz audio from your phone's browser straight into Discord, Zoom, OBS, or any Windows app through a floating desktop pill overlay with real-time DSP (RNNoise, high-pass filter, noise gate, voice limiter) and a built-in phone touchpad remote.
+Stream 48 kHz audio from your phone's browser straight into Discord, Zoom, OBS, or any Windows app through a floating desktop pill overlay with real-time DSP (RNNoise, high-pass filter, noise gate, voice limiter) and a built-in phone touchpad remote.
 
 ---
 

@@ -113,9 +113,11 @@ export function PillBar({
 
   const statusTitle = phone.connected
     ? effectiveMuted
-      ? "Phone connected (Muted)"
-      : `Phone live · ${phone.rttMs > 0 ? `${phone.rttMs} ms` : phone.ip ?? "LAN"}`
-    : "No phone connected — click QR to pair";
+      ? "Muted"
+      : phone.rttMs > 0
+      ? `Live (${phone.rttMs} ms)`
+      : "Live"
+    : "Pair phone";
 
   const qrActive = popoverOpen && activeTab === "qr";
   const settingsActive = popoverOpen && activeTab === "settings";

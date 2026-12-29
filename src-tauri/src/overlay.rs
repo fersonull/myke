@@ -13,9 +13,9 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+M";
 pub const DEFAULT_POSITION: &str = "bottom-center";
 
-pub const COMPACT_WIDTH: f64 = 440.0;
+pub const COMPACT_WIDTH: f64 = 388.0;
 pub const COMPACT_HEIGHT: f64 = 112.0;
-pub const EXPANDED_WIDTH: f64 = 440.0;
+pub const EXPANDED_WIDTH: f64 = 388.0;
 pub const EXPANDED_HEIGHT: f64 = 488.0;
 pub const ANCHOR_MARGIN_TOP_LOGICAL: f64 = 12.0;
 pub const ANCHOR_MARGIN_BOTTOM_LOGICAL: f64 = 12.0;
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn compute_anchor_position_places_bottom_and_top_center_with_margin() {
         assert_eq!(COMPACT_WIDTH, EXPANDED_WIDTH);
-        assert_eq!(COMPACT_WIDTH, 440.0);
+        assert_eq!(COMPACT_WIDTH, 388.0);
 
         // 1920x1040 work area (40px taskbar), 1.0 DPI scale
         let (bx, by) = compute_anchor_physical_position(
@@ -472,7 +472,7 @@ mod tests {
             COMPACT_HEIGHT,
             "bottom-center",
         );
-        assert_eq!(bx, (1920 - 440) / 2);
+        assert_eq!(bx, (1920 - 388) / 2);
         assert_eq!(by, 1040 - 112 - 12);
 
         let (tx, ty) = compute_anchor_physical_position(
@@ -485,7 +485,7 @@ mod tests {
             EXPANDED_HEIGHT,
             "top-center",
         );
-        assert_eq!(tx, (1920 - 440) / 2);
+        assert_eq!(tx, (1920 - 388) / 2);
         assert_eq!(ty, 12);
     }
 
