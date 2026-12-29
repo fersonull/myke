@@ -138,14 +138,17 @@ public class MykeWsPlugin extends Plugin {
                         webSocket.close(1000, "superseded");
                         return;
                     }
-                    Log.i(TAG, "WebSocket opened: " + host);
-                    notifyListeners("wsOpen", new JSObject());
+                    Log.i(TAG, "WebSocket opened: " + host + " (gen=" + gen + ")");
+                    JSObject payload = new JSObject();
+                    payload.put("gen", gen);
+                    notifyListeners("wsOpen", payload);
                 }
 
                 @Override
                 public void onMessage(WebSocket webSocket, String text) {
                     if (connGen.get() != gen) return;
                     JSObject payload = new JSObject();
+                    payload.put("gen", gen);
                     payload.put("data", text);
                     notifyListeners("wsMessage", payload);
                 }
@@ -160,6 +163,7 @@ public class MykeWsPlugin extends Plugin {
                     if (connGen.get() != gen) return;
                     activeSocket = null;
                     JSObject payload = new JSObject();
+                    payload.put("gen", gen);
                     payload.put("code", code);
                     payload.put("reason", reason);
                     notifyListeners("wsClose", payload);
@@ -182,15 +186,20 @@ public class MykeWsPlugin extends Plugin {
                         sb.append("Connection failed");
                     }
                     String detail = sb.toString().trim();
-                    Log.e(TAG, "WebSocket failure (" + host + "): " + detail, t);
+                    Log.e(TAG, "WebSocket failure (" + host + ", gen=" + gen + "): " + detail, t);
                     JSObject err = new JSObject();
+                    err.put("gen", gen);
                     err.put("message", detail);
                     notifyListeners("wsError", err);
-                    notifyListeners("wsClose", new JSObject());
+                    JSObject closePayload = new JSObject();
+                    closePayload.put("gen", gen);
+                    notifyListeners("wsClose", closePayload);
                 }
             });
 
-            call.resolve();
+            JSObject res = new JSObject();
+            res.put("gen", gen);
+            call.resolve(res);
         } catch (Exception e) {
             String detail = e.getClass().getSimpleName() + ": " + (e.getMessage() != null ? e.getMessage() : "Failed to connect");
             Log.e(TAG, "Connect exception: " + detail, e);
@@ -220,6 +229,10 @@ public class MykeWsPlugin extends Plugin {
         String b64 = call.getString("base64");
         WebSocket ws = activeSocket;
         if (ws != null && b64 != null) {
+            if (ws.queueSize() > 131_072) {
+                call.resolve();
+                return;
+            }
             byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
             ws.send(ByteString.of(bytes));
         }

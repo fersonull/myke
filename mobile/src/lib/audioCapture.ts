@@ -6,7 +6,7 @@ export interface MicCaptureOpts {
 }
 
 const TARGET_RATE = 48000;
-const FRAME_SIZE = 480;
+const FRAME_SIZE = 960;
 
 export class AudioCapture {
   private stream: MediaStream | null = null;

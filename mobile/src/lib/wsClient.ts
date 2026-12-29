@@ -1,25 +1,25 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 
 interface MykeWsNativePlugin {
-  connect(options: { url: string }): Promise<void>;
+  connect(options: { url: string }): Promise<{ gen?: number }>;
   disconnect(): Promise<void>;
   sendText(options: { data: string }): Promise<void>;
   sendBinary(options: { base64: string }): Promise<void>;
   addListener(
     eventName: "wsOpen",
-    listenerFunc: () => void
+    listenerFunc: (event?: { gen?: number }) => void
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: "wsMessage",
-    listenerFunc: (event: { data: string }) => void
+    listenerFunc: (event: { gen?: number; data: string }) => void
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: "wsClose",
-    listenerFunc: (event: { code?: number; reason?: string }) => void
+    listenerFunc: (event: { gen?: number; code?: number; reason?: string }) => void
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: "wsError",
-    listenerFunc: (event: { message: string }) => void
+    listenerFunc: (event: { gen?: number; message: string }) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -45,11 +45,17 @@ export class MykeWsClient {
   private readonly native = Capacitor.isNativePlatform();
   private ws: WebSocket | null = null;
   private open = false;
+  private activeGen: number | null = null;
   private handles: PluginListenerHandle[] = [];
   private callbacks: WsCallbacks;
 
   constructor(callbacks: WsCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private matchesGen(eventGen?: number): boolean {
+    if (eventGen === undefined || this.activeGen === null) return true;
+    return eventGen === this.activeGen;
   }
 
   isOpen(): boolean {
@@ -61,26 +67,37 @@ export class MykeWsClient {
     await this.disconnect();
 
     if (this.native) {
+      this.activeGen = null;
       this.handles = await Promise.all([
-        MykeWs.addListener("wsOpen", () => {
+        MykeWs.addListener("wsOpen", (e) => {
+          if (!this.matchesGen(e?.gen)) return;
           this.open = true;
           this.callbacks.onOpen();
         }),
         MykeWs.addListener("wsMessage", (e) => {
+          if (!this.matchesGen(e?.gen)) return;
+          if (!this.open) {
+            this.open = true;
+          }
           if (typeof e.data === "string") {
             this.callbacks.onMessage(e.data);
           }
         }),
-        MykeWs.addListener("wsClose", () => {
+        MykeWs.addListener("wsClose", (e) => {
+          if (!this.matchesGen(e?.gen)) return;
           this.open = false;
           this.callbacks.onClose();
         }),
         MykeWs.addListener("wsError", (e) => {
+          if (!this.matchesGen(e?.gen)) return;
           this.open = false;
           this.callbacks.onError(e.message || "WebSocket error");
         }),
       ]);
-      await MykeWs.connect({ url });
+      const res = await MykeWs.connect({ url });
+      if (typeof res?.gen === "number") {
+        this.activeGen = res.gen;
+      }
       return;
     }
 
@@ -110,10 +127,12 @@ export class MykeWsClient {
   }
 
   sendText(data: string): void {
-    if (!this.isOpen()) return;
+    // On native, Java's activeSocket is the single source of truth — never drop controls on a stale JS flag
     if (this.native) {
       void MykeWs.sendText({ data }).catch(() => {});
-    } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return;
+    }
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(data);
     }
   }
@@ -129,6 +148,7 @@ export class MykeWsClient {
 
   async disconnect(): Promise<void> {
     this.open = false;
+    this.activeGen = null;
     if (this.native) {
       const old = this.handles;
       this.handles = [];

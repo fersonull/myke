@@ -134,7 +134,7 @@ export function App() {
 
   const sendState = useCallback(() => {
     const ws = wsRef.current;
-    if (!ws || !ws.isOpen()) return;
+    if (!ws) return;
     const o = optsRef.current;
     ws.sendText(
       JSON.stringify({
@@ -359,15 +359,14 @@ export function App() {
       const rate = await captureRef.current.start(opts, (pcm, rms) => {
         levelSmoothRef.current =
           levelSmoothRef.current * 0.72 + (mutedRef.current ? 0 : rms) * 0.28;
+        if (mutedRef.current) return;
         const ws = wsRef.current;
         if (!ws || !ws.isOpen()) return;
         const frame = new Uint8Array(8 + pcm.byteLength);
         const view = new DataView(frame.buffer);
         view.setUint32(0, seqRef.current++, true);
         view.setUint32(4, Math.floor(performance.now()) >>> 0, true);
-        if (!mutedRef.current) {
-          frame.set(new Uint8Array(pcm), 8);
-        }
+        frame.set(new Uint8Array(pcm), 8);
         ws.sendBinary(frame.buffer);
       });
       setInputRate(rate);
