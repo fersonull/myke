@@ -76,6 +76,14 @@ export function QrScanner({ onScanned, onClose }: QrScannerProps) {
                   // ignore
                 }
                 cancelled = true;
+                // Explicitly release camera tracks BEFORE handing off to mic capture
+                if (stream) {
+                  stream.getTracks().forEach((t) => t.stop());
+                  stream = null;
+                }
+                if (videoRef.current) {
+                  videoRef.current.srcObject = null;
+                }
                 onScanned(parsed);
                 return;
               }

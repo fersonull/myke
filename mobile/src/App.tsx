@@ -290,7 +290,9 @@ export function App() {
             }
           },
           onError: (msg) => {
-            setErrorMsg(msg);
+            const cur = targetRef.current;
+            const addr = cur ? `${cur.host}:${cur.port}` : "desktop";
+            setErrorMsg(`${addr} — ${msg}`);
           },
           onClose: () => {
             setWsConnected(false);
@@ -342,9 +344,9 @@ export function App() {
     async (t: PairingTarget) => {
       try {
         setErrorMsg(null);
-        setStatusOverride("Connecting…");
-        await startAudioCapture(optsRef.current);
+        setStatusOverride(`Connecting to ${t.host}…`);
         await connectWs(t);
+        await startAudioCapture(optsRef.current);
         await requestWakeLock();
         activeRef.current = true;
         mutedRef.current = false;
@@ -352,7 +354,8 @@ export function App() {
         setMuted(false);
         setStatusOverride(null);
       } catch (e) {
-        setErrorMsg(e instanceof Error ? e.message : "Microphone access denied");
+        const msg = e instanceof Error ? e.message : String(e || "Failed to connect");
+        setErrorMsg(`${t.host}:${t.port} — ${msg}`);
         setStatusOverride(null);
       }
     },
@@ -382,7 +385,10 @@ export function App() {
       setTarget(nextTarget);
       setScannerOpen(false);
       setErrorMsg(null);
-      void startWithTarget(nextTarget);
+      // Give Android WebView 150ms to finish releasing camera hardware before mic capture starts
+      window.setTimeout(() => {
+        void startWithTarget(nextTarget);
+      }, 150);
     },
     [startWithTarget]
   );
