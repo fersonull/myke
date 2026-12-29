@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 const PHONE_HTML: &str = include_str!("../../assets/phone.html");
 const APP_ICON_PNG: &[u8] = include_bytes!("../../icons/icon.png");
@@ -46,6 +46,7 @@ pub struct ServerState {
     pub audio_ingress: AudioIngress,
     pub active_conn_id: Arc<AtomicU64>,
     pub control_tx: broadcast::Sender<String>,
+    pub conn_watch_tx: watch::Sender<u64>,
     pub overlay_visible: Arc<AtomicBool>,
     pub overlay_position: Arc<RwLock<(String, f64, f64)>>,
     overlay_cmd_cb: Option<OverlayCommandCallback>,
@@ -82,6 +83,7 @@ enum ServerControlMsg {
     OverlayState { visible: bool },
     OverlayPosition { position: String, x: f64, y: f64 },
     SessionRevoked,
+    SessionReplaced,
 }
 
 pub fn generate_token() -> String {
@@ -161,6 +163,7 @@ impl ServerState {
             .map(|i| i.ip.clone())
             .unwrap_or_else(|| "127.0.0.1".to_string());
         let (control_tx, _) = broadcast::channel(64);
+        let (conn_watch_tx, _) = watch::channel(0u64);
         let token = initial_token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
@@ -174,6 +177,7 @@ impl ServerState {
             audio_ingress,
             active_conn_id: Arc::new(AtomicU64::new(0)),
             control_tx,
+            conn_watch_tx,
             overlay_visible: Arc::new(AtomicBool::new(true)),
             overlay_position: Arc::new(RwLock::new(initial_position)),
             overlay_cmd_cb,
@@ -305,6 +309,8 @@ async fn ws_handler(
 
 async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) {
     let conn_id = state.active_conn_id.fetch_add(1, Ordering::SeqCst) + 1;
+    // Immediately notify any older connection that a newer client has taken over
+    let _ = state.conn_watch_tx.send_replace(conn_id);
     let peer_ip = addr.ip().to_string();
 
     {
@@ -318,6 +324,9 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
 
     let (mut sender, mut receiver) = socket.split();
     let mut ctrl_rx = state.control_tx.subscribe();
+    let mut conn_watch_rx = state.conn_watch_tx.subscribe();
+    // Mark current value as seen so this task only wakes on strictly newer connections
+    let _ = conn_watch_rx.borrow_and_update();
 
     // Immediately sync current PC overlay visibility & position to the newly connected phone
     let initial_overlay_msg = serde_json::to_string(&ServerControlMsg::OverlayState {
@@ -341,14 +350,36 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
                 return;
             }
         }
-        while let Ok(msg) = ctrl_rx.recv().await {
-            let is_revoked = msg.contains("\"sessionRevoked\"");
-            if sender.send(Message::Text(msg.into())).await.is_err() {
-                break;
-            }
-            if is_revoked || state_send.active_conn_id.load(Ordering::SeqCst) != conn_id {
-                let _ = sender.send(Message::Close(None)).await;
-                break;
+        loop {
+            tokio::select! {
+                ctrl = ctrl_rx.recv() => {
+                    match ctrl {
+                        Ok(msg) => {
+                            let is_revoked = msg.contains("\"sessionRevoked\"");
+                            if sender.send(Message::Text(msg.into())).await.is_err() {
+                                break;
+                            }
+                            if is_revoked || state_send.active_conn_id.load(Ordering::SeqCst) != conn_id {
+                                let _ = sender.send(Message::Close(None)).await;
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                changed = conn_watch_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    if *conn_watch_rx.borrow() != conn_id {
+                        if let Ok(replaced) = serde_json::to_string(&ServerControlMsg::SessionReplaced) {
+                            let _ = sender.send(Message::Text(replaced.into())).await;
+                        }
+                        let _ = sender.send(Message::Close(None)).await;
+                        break;
+                    }
+                }
             }
         }
     });
@@ -514,6 +545,35 @@ mod tests {
         let revoked_msg = serde_json::to_string(&ServerControlMsg::SessionRevoked)
             .expect("serialize sessionRevoked");
         assert_eq!(revoked_msg, r#"{"type":"sessionRevoked"}"#);
+
+        let replaced_msg = serde_json::to_string(&ServerControlMsg::SessionReplaced)
+            .expect("serialize sessionReplaced");
+        assert_eq!(replaced_msg, r#"{"type":"sessionReplaced"}"#);
+    }
+
+    #[test]
+    fn newer_connection_supersedes_older_via_conn_watch() {
+        let (pcm_tx, _pcm_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(4);
+        let connected = Arc::new(AtomicBool::new(false));
+        let ingress = AudioIngress::for_test(pcm_tx, connected);
+        let state = ServerState::new(
+            ingress,
+            ("bottom-center".to_string(), 0.5, 1.0),
+            Some("Tok12345".to_string()),
+            None,
+        );
+
+        let conn1 = state.active_conn_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = state.conn_watch_tx.send_replace(conn1);
+        let mut rx1 = state.conn_watch_tx.subscribe();
+        let _ = rx1.borrow_and_update();
+        assert_eq!(*rx1.borrow(), conn1);
+
+        let conn2 = state.active_conn_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = state.conn_watch_tx.send_replace(conn2);
+        assert!(rx1.has_changed().unwrap_or(false));
+        assert_ne!(*rx1.borrow_and_update(), conn1);
+        assert_eq!(state.active_conn_id.load(Ordering::SeqCst), conn2);
     }
 
     #[test]

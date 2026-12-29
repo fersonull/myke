@@ -1418,6 +1418,29 @@
             } else if (msg.type === "overlayState") {
               overlayVisible = !!msg.visible;
               updateRemoteUI();
+            } else if (msg.type === "sessionReplaced") {
+              active = false;
+              muted = false;
+              wsConnected = false;
+              clearInterval(pingTimer);
+              if (stream) {
+                stream.getTracks().forEach(t => t.stop());
+                stream = null;
+              }
+              if (audioCtx) {
+                audioCtx.close().catch(() => {});
+                audioCtx = null;
+              }
+              if (wakeLock) {
+                wakeLock.release().catch(() => {});
+                wakeLock = null;
+              }
+              try { ws && ws.close(); } catch {}
+              ws = null;
+              showErr("");
+              updateUI();
+              updateRemoteUI();
+              statusEl.textContent = "Connected in another tab · Tap puck to take over";
             } else if (msg.type === "sessionRevoked") {
               active = false;
               muted = false;

@@ -177,7 +177,6 @@ pub(crate) fn set_overlay_visibility(app: &AppHandle, visible: bool, focus: bool
     };
     if let Some(w) = app.get_webview_window("main") {
         if visible {
-            let _ = state.overlay.apply_window_geometry(app);
             let _ = w.show();
             let _ = w.set_always_on_top(true);
             if focus {
@@ -212,7 +211,6 @@ fn toggle_overlay_and_mic(app: &AppHandle) {
     let next_muted = !next_visible;
 
     if next_visible {
-        let _ = state.overlay.apply_window_geometry(app);
         let _ = w.show();
         let _ = w.set_always_on_top(true);
     } else {

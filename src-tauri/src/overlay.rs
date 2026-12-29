@@ -247,16 +247,28 @@ impl OverlayManager {
             cfg.clone()
         };
         save_config_to_disk(&snapshot)?;
+        // Explicit Top/Bottom snap always re-centers even if user previously dragged the window
+        self.invalidate_cached_rect();
         self.apply_window_geometry(app)?;
         Ok(snapshot.overlay_view())
     }
 
     pub fn set_expanded(&self, app: &AppHandle, expanded: bool) -> Result<(), String> {
-        let prev = self.expanded.swap(expanded, Ordering::Relaxed);
-        if prev == expanded && self.last_rect.lock().is_some() {
+        let was_expanded = self.expanded.swap(expanded, Ordering::Relaxed);
+        if was_expanded == expanded && self.last_rect.lock().is_some() {
             return Ok(());
         }
-        self.apply_window_geometry(app)
+        let Some(window) = app.get_webview_window("main") else {
+            return Err("Main overlay window not found".to_string());
+        };
+        let position = self.config.read().position.clone();
+        resize_overlay_preserving_position(
+            &window,
+            was_expanded,
+            expanded,
+            &position,
+            &self.last_rect,
+        )
     }
 
     pub fn invalidate_cached_rect(&self) {
@@ -521,6 +533,135 @@ fn set_window_rect_atomic(
     Ok(())
 }
 
+pub fn compute_resized_position(
+    current_x: i32,
+    current_y: i32,
+    was_expanded: bool,
+    expanded: bool,
+    position: &str,
+    scale: f64,
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+) -> (i32, i32, u32, u32) {
+    let logical_w = if expanded {
+        EXPANDED_WIDTH
+    } else {
+        COMPACT_WIDTH
+    };
+    let logical_h = if expanded {
+        EXPANDED_HEIGHT
+    } else {
+        COMPACT_HEIGHT
+    };
+    let win_w = (logical_w * scale).round().max(1.0) as u32;
+    let win_h = (logical_h * scale).round().max(1.0) as u32;
+    let delta_y = ((EXPANDED_HEIGHT - COMPACT_HEIGHT) * scale).round() as i32;
+
+    let raw_y = if position == "top-center" {
+        current_y
+    } else if !was_expanded && expanded {
+        current_y - delta_y
+    } else if was_expanded && !expanded {
+        current_y + delta_y
+    } else {
+        current_y
+    };
+
+    let max_x = work_x + (work_w as i32 - win_w as i32).max(0);
+    let max_y = work_y + (work_h as i32 - win_h as i32).max(0);
+    let clamped_x = current_x.clamp(work_x, max_x);
+    let clamped_y = raw_y.clamp(work_y, max_y);
+    (clamped_x, clamped_y, win_w, win_h)
+}
+
+fn apply_window_rect(
+    window: &WebviewWindow,
+    x: i32,
+    y: i32,
+    phys_w: i32,
+    phys_h: i32,
+    #[allow(unused_variables)] logical_w: f64,
+    #[allow(unused_variables)] logical_h: f64,
+    last_rect: &Mutex<Option<(i32, i32, i32, i32)>>,
+) -> Result<(), String> {
+    let target = (x, y, phys_w, phys_h);
+    {
+        let guard = last_rect.lock();
+        if *guard == Some(target) {
+            return Ok(());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        set_window_rect_atomic(window, x, y, phys_w, phys_h)?;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        window
+            .set_size(Size::Logical(LogicalSize::new(logical_w, logical_h)))
+            .map_err(|e| format!("Failed to resize overlay: {}", e))?;
+        window
+            .set_position(Position::Physical(PhysicalPosition::new(x, y)))
+            .map_err(|e| format!("Failed to position overlay: {}", e))?;
+    }
+
+    *last_rect.lock() = Some(target);
+    Ok(())
+}
+
+pub fn resize_overlay_preserving_position(
+    window: &WebviewWindow,
+    was_expanded: bool,
+    expanded: bool,
+    position: &str,
+    last_rect: &Mutex<Option<(i32, i32, i32, i32)>>,
+) -> Result<(), String> {
+    let (logical_w, logical_h) = if expanded {
+        (EXPANDED_WIDTH, EXPANDED_HEIGHT)
+    } else {
+        (COMPACT_WIDTH, COMPACT_HEIGHT)
+    };
+
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+
+    let (Some(mon), Ok(outer_pos)) = (monitor, window.outer_position()) else {
+        return position_overlay_window(window, position, expanded, last_rect);
+    };
+
+    let scale = mon.scale_factor();
+    let wa = mon.work_area();
+    let (x, y, win_w, win_h) = compute_resized_position(
+        outer_pos.x,
+        outer_pos.y,
+        was_expanded,
+        expanded,
+        position,
+        scale,
+        wa.position.x,
+        wa.position.y,
+        wa.size.width,
+        wa.size.height,
+    );
+    apply_window_rect(
+        window,
+        x,
+        y,
+        win_w as i32,
+        win_h as i32,
+        logical_w,
+        logical_h,
+        last_rect,
+    )
+}
+
 pub fn position_overlay_window(
     window: &WebviewWindow,
     position: &str,
@@ -554,31 +695,9 @@ pub fn position_overlay_window(
         );
         let phys_w = (logical_w * scale).round() as i32;
         let phys_h = (logical_h * scale).round() as i32;
-        let target = (x, y, phys_w, phys_h);
-
-        {
-            let guard = last_rect.lock();
-            if *guard == Some(target) {
-                return Ok(());
-            }
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            set_window_rect_atomic(window, x, y, phys_w, phys_h)?;
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            window
-                .set_size(Size::Logical(LogicalSize::new(logical_w, logical_h)))
-                .map_err(|e| format!("Failed to resize overlay: {}", e))?;
-            window
-                .set_position(Position::Physical(PhysicalPosition::new(x, y)))
-                .map_err(|e| format!("Failed to position overlay: {}", e))?;
-        }
-
-        *last_rect.lock() = Some(target);
+        apply_window_rect(
+            window, x, y, phys_w, phys_h, logical_w, logical_h, last_rect,
+        )?;
     }
 
     Ok(())
@@ -726,5 +845,80 @@ mod tests {
         assert_eq!(loaded.pairing_token.as_deref(), Some("AbCd1234"));
         assert!(loaded.launch_at_startup);
         assert!(loaded.start_hidden);
+    }
+
+    #[test]
+    fn resized_position_preserves_pill_pixels_at_custom_coords_bottom_center() {
+        // User dragged compact pill to arbitrary (250, 700) on 1920x1040 @ 1.0x
+        let (ex, ey, ew, eh) = compute_resized_position(
+            250,
+            700,
+            false,
+            true,
+            "bottom-center",
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!(ex, 250);
+        assert_eq!(ew, 388);
+        assert_eq!(eh, 488);
+        // Bottom edge (PillBar anchor) stays at the exact same screen pixel: 700 + 112 == ey + 488
+        assert_eq!(ey + eh as i32, 700 + 112);
+
+        // Collapsing back returns to exact original (250, 700)
+        let (cx, cy, cw, ch) = compute_resized_position(
+            ex,
+            ey,
+            true,
+            false,
+            "bottom-center",
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!((cx, cy, cw, ch), (250, 700, 388, 112));
+    }
+
+    #[test]
+    fn resized_position_preserves_pill_pixels_at_custom_coords_top_center() {
+        // User dragged compact pill to arbitrary (900, 120) in top-center mode @ 1.5x DPI
+        let (ex, ey, ew, eh) = compute_resized_position(
+            900,
+            120,
+            false,
+            true,
+            "top-center",
+            1.5,
+            0,
+            0,
+            2560,
+            1400,
+        );
+        // Popover opens downward below pill -> top-left stays at exact (900, 120)
+        assert_eq!((ex, ey), (900, 120));
+        assert_eq!(ew, (388.0 * 1.5_f64).round() as u32);
+        assert_eq!(eh, (488.0 * 1.5_f64).round() as u32);
+
+        // Collapsing back keeps exact (900, 120)
+        let (cx, cy, cw, ch) = compute_resized_position(
+            ex,
+            ey,
+            true,
+            false,
+            "top-center",
+            1.5,
+            0,
+            0,
+            2560,
+            1400,
+        );
+        assert_eq!((cx, cy), (900, 120));
+        assert_eq!(cw, (388.0 * 1.5_f64).round() as u32);
+        assert_eq!(ch, (112.0 * 1.5_f64).round() as u32);
     }
 }

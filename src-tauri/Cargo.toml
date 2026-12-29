@@ -1,6 +1,6 @@
 [package]
 name = "myke"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local phone-to-PC virtual microphone with real-time DSP and offline transcription"
 authors = ["myke"]
 edition = "2021"
