@@ -1,0 +1,481 @@
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { PillBar } from "./components/PillBar";
+import { OverlayPopover } from "./components/OverlayPopover";
+import { ActionToast, type ActionToastState } from "./components/ActionToast";
+import { publishTelemetry } from "./lib/telemetryStore";
+import {
+  getSoundCuesEnabled,
+  playConnected,
+  playDisconnected,
+  playMute,
+  playUnmute,
+  setSoundCuesEnabled,
+} from "./lib/sounds";
+import type {
+  AudioDeviceInfo,
+  DspSettings,
+  OverlayConfig,
+  OverlayPosition,
+  OverlayToggledEvent,
+  PairingInfo,
+  PhoneActionEvent,
+  PhoneStatus,
+  PopoverTab,
+  TelemetrySnapshot,
+  ToastTone,
+} from "./types";
+
+const DEFAULT_DSP: DspSettings = {
+  gainDb: 0,
+  hpfHz: 80,
+  denoiseEnabled: true,
+  denoiseMix: 0.85,
+  gateEnabled: true,
+  gateThresholdDb: -42,
+  limiterEnabled: true,
+  bufferMs: 40,
+  muted: false,
+  monitorEnabled: false,
+};
+
+const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
+  hotkey: "CommandOrControl+Shift+M",
+  position: "bottom-center",
+};
+
+export function App() {
+  const [pairing, setPairing] = useState<PairingInfo | null>(null);
+  const [phone, setPhone] = useState<PhoneStatus>({
+    connected: false,
+    ip: null,
+    rttMs: 0,
+    phoneMuted: false,
+    aec: true,
+    agc: false,
+    browserNs: false,
+  });
+  const [settings, setSettings] = useState<DspSettings>(DEFAULT_DSP);
+  const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
+  const [activeDevice, setActiveDevice] = useState("");
+  const [overlayConfig, setOverlayConfig] = useState<OverlayConfig>(DEFAULT_OVERLAY_CONFIG);
+  const [mountedTab, setMountedTab] = useState<PopoverTab>(null);
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [soundCues, setSoundCues] = useState<boolean>(() => getSoundCuesEnabled());
+  const [toast, setToast] = useState<ActionToastState | null>(null);
+
+  // Popover transition sequence guard so rapid open/close never clips or races
+  const mountedTabRef = useRef<PopoverTab>(null);
+  const popoverOpenRef = useRef(false);
+  const transitionGenRef = useRef(0);
+  const closeTimerRef = useRef<number | null>(null);
+
+  // Toast timers & sequence guard
+  const toastIdRef = useRef(0);
+  const toastHideTimerRef = useRef<number | null>(null);
+  const toastUnmountTimerRef = useRef<number | null>(null);
+
+  // Transition guards for Web Audio studio sound cues & phone toasts (never fire on initial mount)
+  const initializedRef = useRef(false);
+  const prevPhoneRef = useRef<PhoneStatus | null>(null);
+  const prevConnectedRef = useRef(false);
+  const prevEffectiveMutedRef = useRef(false);
+
+  mountedTabRef.current = mountedTab;
+  popoverOpenRef.current = popoverOpen;
+
+  const showToast = useCallback((label: string, tone: ToastTone = "neutral") => {
+    if (toastHideTimerRef.current !== null) {
+      window.clearTimeout(toastHideTimerRef.current);
+      toastHideTimerRef.current = null;
+    }
+    if (toastUnmountTimerRef.current !== null) {
+      window.clearTimeout(toastUnmountTimerRef.current);
+      toastUnmountTimerRef.current = null;
+    }
+
+    const id = ++toastIdRef.current;
+    setToast((prev) => {
+      if (prev && prev.visible) {
+        return { id, label, tone, visible: true };
+      }
+      return { id, label, tone, visible: false };
+    });
+
+    requestAnimationFrame(() => {
+      if (toastIdRef.current !== id) return;
+      setToast((prev) => (prev && prev.id === id ? { ...prev, visible: true } : prev));
+    });
+
+    toastHideTimerRef.current = window.setTimeout(() => {
+      if (toastIdRef.current !== id) return;
+      setToast((prev) => (prev && prev.id === id ? { ...prev, visible: false } : prev));
+      toastUnmountTimerRef.current = window.setTimeout(() => {
+        if (toastIdRef.current !== id) return;
+        setToast(null);
+      }, 170);
+    }, 1800);
+  }, []);
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const finishClose = useCallback(
+    (gen: number) => {
+      if (transitionGenRef.current !== gen) return;
+      clearCloseTimer();
+      setMountedTab(null);
+      void invoke("set_overlay_expanded", { expanded: false });
+    },
+    [clearCloseTimer]
+  );
+
+  const openOrSwitchTab = useCallback(
+    async (nextTab: Exclude<PopoverTab, null>) => {
+      clearCloseTimer();
+      const gen = ++transitionGenRef.current;
+
+      // Already open: switch tab directly with zero window resize or opacity toggle
+      if (mountedTabRef.current !== null && popoverOpenRef.current) {
+        setMountedTab(nextTab);
+        return;
+      }
+
+      // Mid-close: cancel close and smoothly restore open state without resizing
+      if (mountedTabRef.current !== null) {
+        setMountedTab(nextTab);
+        requestAnimationFrame(() => {
+          if (transitionGenRef.current === gen) {
+            setPopoverOpen(true);
+          }
+        });
+        return;
+      }
+
+      // Opening from collapsed pill: expand window first, wait 2 rAFs for WebView2 layout to settle
+      await invoke("set_overlay_expanded", { expanded: true });
+      if (transitionGenRef.current !== gen) return;
+      setMountedTab(nextTab);
+      requestAnimationFrame(() => {
+        if (transitionGenRef.current !== gen) return;
+        requestAnimationFrame(() => {
+          if (transitionGenRef.current === gen) {
+            setPopoverOpen(true);
+          }
+        });
+      });
+    },
+    [clearCloseTimer]
+  );
+
+  const closePopover = useCallback(
+    (immediate = false) => {
+      clearCloseTimer();
+      setRecordingHotkey(false);
+      if (mountedTabRef.current === null) return;
+
+      const gen = ++transitionGenRef.current;
+      if (immediate) {
+        setPopoverOpen(false);
+        setMountedTab(null);
+        void invoke("set_overlay_expanded", { expanded: false });
+        return;
+      }
+
+      // Fade out first, then shrink window after transition completes
+      setPopoverOpen(false);
+      closeTimerRef.current = window.setTimeout(() => {
+        finishClose(gen);
+      }, 150);
+    },
+    [clearCloseTimer, finishClose]
+  );
+
+  const refreshDevices = useCallback(async () => {
+    const [list, active] = await Promise.all([
+      invoke<AudioDeviceInfo[]>("list_audio_devices"),
+      invoke<string>("get_active_device"),
+    ]);
+    setDevices(list);
+    setActiveDevice(active);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<DspSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      void invoke("set_dsp_settings", { settings: next });
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      const [p, dsp, ps, cfg] = await Promise.all([
+        invoke<PairingInfo>("get_pairing_info"),
+        invoke<DspSettings>("get_dsp_settings"),
+        invoke<PhoneStatus>("get_phone_status"),
+        invoke<OverlayConfig>("get_overlay_config").catch(() => DEFAULT_OVERLAY_CONFIG),
+      ]);
+      prevPhoneRef.current = ps;
+      prevConnectedRef.current = ps.connected;
+      prevEffectiveMutedRef.current = dsp.muted || ps.phoneMuted;
+      initializedRef.current = true;
+
+      setPairing(p);
+      setSettings(dsp);
+      setPhone(ps);
+      setOverlayConfig(cfg);
+      await refreshDevices();
+    })();
+
+    const unlisteners: Promise<() => void>[] = [
+      // Decoupled 30Hz telemetry: updates module-level store with ZERO App/Popover re-renders
+      listen<TelemetrySnapshot>("audio:telemetry", (e) => {
+        publishTelemetry(e.payload);
+      }),
+      listen<PhoneStatus>("phone:status", (e) => {
+        const next = e.payload;
+        if (initializedRef.current && prevPhoneRef.current) {
+          const prev = prevPhoneRef.current;
+          if (!prev.connected && next.connected) {
+            showToast("Phone connected", "nominal");
+          } else if (prev.connected && !next.connected) {
+            showToast("Phone disconnected", "neutral");
+          } else if (prev.connected && next.connected) {
+            if (prev.phoneMuted !== next.phoneMuted) {
+              showToast(next.phoneMuted ? "Muted" : "Unmuted", next.phoneMuted ? "live" : "nominal");
+            } else if (prev.aec !== next.aec) {
+              showToast(next.aec ? "Echo cancel on" : "Echo cancel off", next.aec ? "nominal" : "neutral");
+            } else if (prev.agc !== next.agc) {
+              showToast(next.agc ? "Auto gain on" : "Auto gain off", next.agc ? "nominal" : "neutral");
+            } else if (prev.browserNs !== next.browserNs) {
+              showToast(
+                next.browserNs ? "Noise filter on" : "Noise filter off",
+                next.browserNs ? "nominal" : "neutral"
+              );
+            }
+          }
+        }
+        prevPhoneRef.current = next;
+
+        setPhone((prev) => {
+          if (!prev.connected && next.connected && mountedTabRef.current === "qr") {
+            closePopover();
+          }
+          return next;
+        });
+      }),
+      listen<PhoneActionEvent>("phone:action", (e) => {
+        if (!initializedRef.current) return;
+        const label = e.payload?.label;
+        if (label) {
+          showToast(label, e.payload.tone ?? "nominal");
+        }
+      }),
+      listen<string>("overlay:position", (e) => {
+        const pos = e.payload;
+        if (pos === "top-center" || pos === "bottom-center") {
+          setOverlayConfig((prev) => ({ ...prev, position: pos }));
+        }
+      }),
+      listen<string>("phone:set-tab", (e) => {
+        const tab = e.payload;
+        if (tab === "qr" || tab === "settings") {
+          void openOrSwitchTab(tab);
+        } else if (tab === "none") {
+          closePopover();
+        }
+      }),
+      listen<OverlayToggledEvent>("overlay:toggled", (e) => {
+        setSettings((prev) => ({ ...prev, muted: e.payload.muted }));
+        if (!e.payload.visible) {
+          closePopover(true);
+        }
+      }),
+      listen("tray:toggle-mute", () => {
+        setSettings((prev) => {
+          const next = { ...prev, muted: !prev.muted };
+          void invoke("set_dsp_settings", { settings: next });
+          return next;
+        });
+      }),
+    ];
+
+    return () => {
+      clearCloseTimer();
+      if (toastHideTimerRef.current !== null) window.clearTimeout(toastHideTimerRef.current);
+      if (toastUnmountTimerRef.current !== null) window.clearTimeout(toastUnmountTimerRef.current);
+      unlisteners.forEach((p) => p.then((fn) => fn()));
+    };
+  }, [clearCloseTimer, closePopover, openOrSwitchTab, refreshDevices, showToast]);
+
+  // Studio sound cues on genuine connection transitions
+  useEffect(() => {
+    if (!initializedRef.current) return;
+    if (phone.connected !== prevConnectedRef.current) {
+      prevConnectedRef.current = phone.connected;
+      if (phone.connected) {
+        playConnected();
+      } else {
+        playDisconnected();
+      }
+    }
+  }, [phone.connected]);
+
+  // Studio sound cues on genuine effective-mute transitions
+  const effectiveMuted = settings.muted || phone.phoneMuted;
+  useEffect(() => {
+    if (!initializedRef.current) return;
+    if (effectiveMuted !== prevEffectiveMutedRef.current) {
+      prevEffectiveMutedRef.current = effectiveMuted;
+      if (effectiveMuted) {
+        playMute();
+      } else {
+        playUnmute();
+      }
+    }
+  }, [effectiveMuted]);
+
+  // Zero-latency keyboard shortcuts: M to mute, Esc to collapse popover
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (recordingHotkey) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+
+      if (e.key === "Escape" && popoverOpenRef.current) {
+        e.preventDefault();
+        closePopover();
+        return;
+      }
+
+      if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        updateSettings({ muted: !settings.muted });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closePopover, recordingHotkey, settings.muted, updateSettings]);
+
+  const handleToggleTab = (tab: Exclude<PopoverTab, null>) => {
+    if (popoverOpenRef.current && mountedTabRef.current === tab) {
+      closePopover();
+    } else {
+      void openOrSwitchTab(tab);
+    }
+  };
+
+  const handleSelectDevice = async (name: string) => {
+    setActiveDevice(name);
+    const resolved = await invoke<string>("select_audio_device", { name });
+    if (resolved) setActiveDevice(resolved);
+  };
+
+  const handleTestOutput = async () => {
+    await invoke("play_test_tone");
+  };
+
+  const handleSelectInterface = async (ip: string) => {
+    const next = await invoke<PairingInfo>("set_interface_ip", { ip });
+    setPairing(next);
+  };
+
+  const handleRegenerateToken = async () => {
+    const next = await invoke<PairingInfo>("regenerate_token");
+    setPairing(next);
+  };
+
+  const handleSetHotkey = async (hotkey: string) => {
+    const next = await invoke<OverlayConfig>("set_hotkey", { hotkey });
+    setOverlayConfig(next);
+  };
+
+  const handleSetPosition = async (position: OverlayPosition) => {
+    const next = await invoke<OverlayConfig>("set_overlay_position", { position });
+    setOverlayConfig(next);
+  };
+
+  const handleToggleSoundCues = () => {
+    const next = !soundCues;
+    setSoundCuesEnabled(next);
+    setSoundCues(next);
+    if (next) {
+      playUnmute();
+    }
+  };
+
+  const handleHide = () => {
+    closePopover(true);
+    void invoke("hide_overlay");
+  };
+
+  const isTop = overlayConfig.position === "top-center";
+
+  const popoverEl = mountedTab !== null && (
+    <OverlayPopover
+      tab={mountedTab}
+      open={popoverOpen}
+      pairing={pairing}
+      phone={phone}
+      settings={settings}
+      devices={devices}
+      activeDevice={activeDevice}
+      overlayConfig={overlayConfig}
+      recordingHotkey={recordingHotkey}
+      soundCuesEnabled={soundCues}
+      onToggleSoundCues={handleToggleSoundCues}
+      onChangeTab={(t) => void openOrSwitchTab(t)}
+      onClose={() => closePopover()}
+      onTransitionEnd={() => {
+        if (!popoverOpenRef.current) {
+          finishClose(transitionGenRef.current);
+        }
+      }}
+      onSelectInterface={handleSelectInterface}
+      onRegenerateToken={handleRegenerateToken}
+      onSelectDevice={handleSelectDevice}
+      onRefreshDevices={refreshDevices}
+      onTestOutput={handleTestOutput}
+      onUpdateSettings={updateSettings}
+      onSetRecordingHotkey={setRecordingHotkey}
+      onSetHotkey={handleSetHotkey}
+      onSetPosition={handleSetPosition}
+    />
+  );
+
+  const pillEl = (
+    <PillBar
+      phone={phone}
+      muted={settings.muted}
+      activeTab={mountedTab}
+      popoverOpen={popoverOpen}
+      onToggleMute={() => updateSettings({ muted: !settings.muted })}
+      onToggleTab={handleToggleTab}
+      onHide={handleHide}
+    />
+  );
+
+  return (
+    <div class={`overlay-root ${isTop ? "anchor-top" : "anchor-bottom"}`}>
+      {isTop ? (
+        <>
+          {pillEl}
+          {popoverEl}
+        </>
+      ) : (
+        <>
+          {popoverEl}
+          {pillEl}
+        </>
+      )}
+      <ActionToast toast={toast} placement={isTop ? "below" : "above"} />
+    </div>
+  );
+}

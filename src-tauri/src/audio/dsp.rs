@@ -1,0 +1,339 @@
+use crate::state::DspSettings;
+use nnnoiseless::DenoiseState;
+use std::f32::consts::PI;
+
+pub const SAMPLE_RATE: f32 = 48_000.0;
+pub const FRAME_SIZE: usize = 480; // 10 ms at 48 kHz (required by RNNoise)
+const LIMITER_CEILING: f32 = 0.94406; // -0.5 dBFS
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameMetrics {
+    pub input_rms_db: f32,
+    pub output_rms_db: f32,
+    pub output_peak_db: f32,
+    pub clipping: bool,
+    pub gate_open: bool,
+    pub vad_prob: f32,
+}
+
+/// 2nd-order Butterworth high-pass biquad filter.
+#[derive(Debug, Clone)]
+struct BiquadHpf {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+    cutoff_hz: u32,
+}
+
+impl BiquadHpf {
+    fn new(cutoff_hz: u32) -> Self {
+        let mut f = Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: 0.0,
+            z2: 0.0,
+            cutoff_hz: 0,
+        };
+        f.set_cutoff(cutoff_hz);
+        f
+    }
+
+    fn set_cutoff(&mut self, cutoff_hz: u32) {
+        if self.cutoff_hz == cutoff_hz {
+            return;
+        }
+        self.cutoff_hz = cutoff_hz;
+        if cutoff_hz == 0 {
+            self.b0 = 1.0;
+            self.b1 = 0.0;
+            self.b2 = 0.0;
+            self.a1 = 0.0;
+            self.a2 = 0.0;
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            return;
+        }
+        let fc = (cutoff_hz as f32).clamp(20.0, 500.0);
+        let w0 = 2.0 * PI * fc / SAMPLE_RATE;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let q = std::f32::consts::FRAC_1_SQRT_2; // Butterworth Q = 0.7071
+        let alpha = sin_w0 / (2.0 * q);
+        let a0 = 1.0 + alpha;
+
+        self.b0 = ((1.0 + cos_w0) * 0.5) / a0;
+        self.b1 = -(1.0 + cos_w0) / a0;
+        self.b2 = ((1.0 + cos_w0) * 0.5) / a0;
+        self.a1 = (-2.0 * cos_w0) / a0;
+        self.a2 = (1.0 - alpha) / a0;
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        if self.cutoff_hz == 0 {
+            return x;
+        }
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+pub struct DspChain {
+    hpf: BiquadHpf,
+    denoiser: Box<DenoiseState<'static>>,
+    rnnoise_in: [f32; FRAME_SIZE],
+    rnnoise_out: [f32; FRAME_SIZE],
+    current_gain: f32,
+    gate_gain: f32,
+    gate_open: bool,
+    mute_gain: f32,
+    comp_env: f32,
+}
+
+impl DspChain {
+    pub fn new() -> Self {
+        Self {
+            hpf: BiquadHpf::new(80),
+            denoiser: DenoiseState::new(),
+            rnnoise_in: [0.0; FRAME_SIZE],
+            rnnoise_out: [0.0; FRAME_SIZE],
+            current_gain: 1.0,
+            gate_gain: 1.0,
+            gate_open: false,
+            mute_gain: 1.0,
+            comp_env: 0.0,
+        }
+    }
+
+    /// Processes exactly FRAME_SIZE (480) samples in-place.
+    pub fn process_frame(
+        &mut self,
+        frame: &mut [f32; FRAME_SIZE],
+        settings: &DspSettings,
+        phone_muted: bool,
+    ) -> FrameMetrics {
+        let input_rms_db = rms_db(frame);
+
+        // 1. Input Gain (smooth ramp to prevent zipper artifacts)
+        let target_gain = db_to_linear(settings.gain_db.clamp(-24.0, 24.0));
+        let gain_step = (target_gain - self.current_gain) / FRAME_SIZE as f32;
+        for s in frame.iter_mut() {
+            self.current_gain += gain_step;
+            *s *= self.current_gain;
+        }
+        self.current_gain = target_gain;
+
+        // 2. High-Pass Filter
+        self.hpf.set_cutoff(settings.hpf_hz);
+        if settings.hpf_hz > 0 {
+            for s in frame.iter_mut() {
+                *s = self.hpf.process(*s);
+            }
+        }
+
+        // 3. RNNoise neural denoiser (runs in i16 amplitude scale)
+        for i in 0..FRAME_SIZE {
+            self.rnnoise_in[i] = frame[i] * 32768.0;
+        }
+        let vad_prob = self
+            .denoiser
+            .process_frame(&mut self.rnnoise_out, &self.rnnoise_in);
+
+        if settings.denoise_enabled {
+            let wet = settings.denoise_mix.clamp(0.0, 1.0);
+            let dry = 1.0 - wet;
+            for i in 0..FRAME_SIZE {
+                let clean = self.rnnoise_out[i] / 32768.0;
+                frame[i] = frame[i] * dry + clean * wet;
+            }
+        }
+
+        // 4. Noise Gate with 4 dB hysteresis
+        let post_denoise_db = rms_db(frame);
+        if settings.gate_enabled {
+            let open_thresh = settings.gate_threshold_db.clamp(-60.0, -10.0);
+            let close_thresh = open_thresh - 4.0;
+            if !self.gate_open && post_denoise_db >= open_thresh {
+                self.gate_open = true;
+            } else if self.gate_open && post_denoise_db < close_thresh {
+                self.gate_open = false;
+            }
+            let target = if self.gate_open { 1.0 } else { 0.0 };
+            let coeff = if target > self.gate_gain { 0.015 } else { 0.0018 }; // ~5ms attack, ~80ms release
+            for s in frame.iter_mut() {
+                self.gate_gain += (target - self.gate_gain) * coeff;
+                *s *= self.gate_gain;
+            }
+        } else {
+            self.gate_open = true;
+            self.gate_gain = 1.0;
+        }
+
+        // 5. Soft-knee compressor + brickwall limiter
+        let mut clipping = false;
+        if settings.limiter_enabled {
+            let thresh = 0.20; // ~ -14 dBFS
+            let ratio = 3.0;
+            for s in frame.iter_mut() {
+                let abs_x = s.abs();
+                let env_coeff = if abs_x > self.comp_env { 0.01 } else { 0.0008 };
+                self.comp_env += (abs_x - self.comp_env) * env_coeff;
+
+                let comp_gain = if self.comp_env > thresh {
+                    let over = self.comp_env / thresh;
+                    over.powf(1.0 / ratio - 1.0)
+                } else {
+                    1.0
+                };
+                *s *= comp_gain;
+
+                if s.abs() > LIMITER_CEILING {
+                    clipping = true;
+                    *s = s.signum() * LIMITER_CEILING;
+                }
+            }
+        } else {
+            for s in frame.iter_mut() {
+                if s.abs() >= 0.999 {
+                    clipping = true;
+                    *s = s.clamp(-1.0, 1.0);
+                }
+            }
+        }
+
+        // 6. Master Mute (smooth 5ms fade)
+        let mute_target = if settings.muted || phone_muted {
+            0.0
+        } else {
+            1.0
+        };
+        if (self.mute_gain - mute_target).abs() > 1e-5 || mute_target == 0.0 {
+            let step = (mute_target - self.mute_gain) / 240.0;
+            for s in frame.iter_mut() {
+                if (mute_target - self.mute_gain).abs() <= step.abs() {
+                    self.mute_gain = mute_target;
+                } else {
+                    self.mute_gain += step;
+                }
+                *s *= self.mute_gain;
+            }
+        }
+
+        let output_rms_db = rms_db(frame);
+        let peak = frame.iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()));
+        let output_peak_db = linear_to_db(peak);
+
+        FrameMetrics {
+            input_rms_db,
+            output_rms_db,
+            output_peak_db,
+            clipping,
+            gate_open: self.gate_open,
+            vad_prob,
+        }
+    }
+}
+
+#[inline]
+pub fn db_to_linear(db: f32) -> f32 {
+    10.0_f32.powf(db / 20.0)
+}
+
+#[inline]
+pub fn linear_to_db(lin: f32) -> f32 {
+    if lin <= 1e-6 {
+        -96.0
+    } else {
+        (20.0 * lin.log10()).max(-96.0)
+    }
+}
+
+pub fn rms_db(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return -96.0;
+    }
+    let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
+    let rms = (sum_sq / samples.len() as f32).sqrt();
+    linear_to_db(rms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gain_scales_signal() {
+        let mut dsp = DspChain::new();
+        let settings = DspSettings {
+            gain_db: 6.0,
+            hpf_hz: 0,
+            denoise_enabled: false,
+            gate_enabled: false,
+            limiter_enabled: false,
+            ..Default::default()
+        };
+        let mut frame = [0.1_f32; FRAME_SIZE];
+        dsp.process_frame(&mut frame, &settings, false);
+        // After ramp finishes, end of frame should be ~0.2 (+6 dB)
+        assert!((frame[FRAME_SIZE - 1] - 0.1995).abs() < 0.01);
+    }
+
+    #[test]
+    fn hpf_attenuates_dc_offset() {
+        let mut hpf = BiquadHpf::new(120);
+        let mut last = 0.0;
+        for _ in 0..4800 {
+            last = hpf.process(0.5);
+        }
+        assert!(last.abs() < 0.01, "DC should decay near 0, got {}", last);
+    }
+
+    #[test]
+    fn limiter_clamps_ceiling() {
+        let mut dsp = DspChain::new();
+        let settings = DspSettings {
+            gain_db: 24.0,
+            hpf_hz: 0,
+            denoise_enabled: false,
+            gate_enabled: false,
+            limiter_enabled: true,
+            ..Default::default()
+        };
+        let mut frame = [0.9_f32; FRAME_SIZE];
+        let metrics = dsp.process_frame(&mut frame, &settings, false);
+        assert!(metrics.clipping);
+        for &s in &frame {
+            assert!(s.abs() <= LIMITER_CEILING + 1e-4);
+        }
+    }
+
+    #[test]
+    fn gate_closes_on_silence_and_opens_on_signal() {
+        let mut dsp = DspChain::new();
+        let settings = DspSettings {
+            gain_db: 0.0,
+            hpf_hz: 0,
+            denoise_enabled: false,
+            gate_enabled: true,
+            gate_threshold_db: -30.0,
+            limiter_enabled: false,
+            ..Default::default()
+        };
+        let mut quiet = [0.0001_f32; FRAME_SIZE];
+        let m1 = dsp.process_frame(&mut quiet, &settings, false);
+        assert!(!m1.gate_open);
+
+        let mut loud = [0.2_f32; FRAME_SIZE];
+        let m2 = dsp.process_frame(&mut loud, &settings, false);
+        assert!(m2.gate_open);
+    }
+}

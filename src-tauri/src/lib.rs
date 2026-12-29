@@ -1,0 +1,350 @@
+mod asr;
+mod audio;
+mod overlay;
+mod server;
+mod state;
+mod tray;
+
+use asr::AsrManager;
+use audio::AudioEngine;
+use overlay::{OverlayConfig, OverlayManager, OverlayToggledPayload};
+use serde::Serialize;
+use server::{start_https_server, ServerState};
+use state::{AsrStatus, AudioDeviceInfo, DspSettings, PairingInfo, PhoneStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_global_shortcut::ShortcutState;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneActionPayload {
+    label: String,
+    tone: String,
+}
+
+struct AppState {
+    server: ServerState,
+    audio: AudioEngine,
+    asr: AsrManager,
+    overlay: OverlayManager,
+}
+
+#[tauri::command]
+fn get_pairing_info(state: State<'_, AppState>) -> PairingInfo {
+    state.server.pairing_info()
+}
+
+#[tauri::command]
+fn regenerate_token(state: State<'_, AppState>) -> PairingInfo {
+    state.server.regenerate_token()
+}
+
+#[tauri::command]
+fn set_interface_ip(state: State<'_, AppState>, ip: String) -> PairingInfo {
+    state.server.set_interface_ip(ip)
+}
+
+#[tauri::command]
+fn get_phone_status(state: State<'_, AppState>) -> PhoneStatus {
+    state.server.phone_status.read().clone()
+}
+
+#[tauri::command]
+fn get_dsp_settings(state: State<'_, AppState>) -> DspSettings {
+    state.audio.settings.read().clone()
+}
+
+#[tauri::command]
+fn set_dsp_settings(state: State<'_, AppState>, settings: DspSettings) {
+    let muted = settings.muted;
+    state.audio.update_settings(settings);
+    state.server.send_mute_to_phone(muted);
+}
+
+#[tauri::command]
+fn list_audio_devices(state: State<'_, AppState>) -> Vec<AudioDeviceInfo> {
+    state.audio.list_devices()
+}
+
+#[tauri::command]
+fn get_active_device(state: State<'_, AppState>) -> String {
+    state.audio.active_device.read().clone()
+}
+
+#[tauri::command]
+fn select_audio_device(state: State<'_, AppState>, name: String) -> String {
+    state.audio.select_device(Some(name))
+}
+
+#[tauri::command]
+fn play_test_tone(state: State<'_, AppState>) -> Result<String, String> {
+    state.audio.play_test_tone()
+}
+
+#[tauri::command]
+fn get_asr_status(state: State<'_, AppState>) -> AsrStatus {
+    state.asr.get_status()
+}
+
+#[tauri::command]
+fn set_asr_enabled(state: State<'_, AppState>, app: AppHandle, enabled: bool) {
+    state.asr.set_enabled(enabled, app);
+}
+
+#[tauri::command]
+fn select_asr_model(state: State<'_, AppState>, app: AppHandle, model_id: String) {
+    state.asr.select_model(model_id, app);
+}
+
+#[tauri::command]
+fn get_overlay_config(state: State<'_, AppState>) -> OverlayConfig {
+    state.overlay.get_config()
+}
+
+#[tauri::command]
+fn set_hotkey(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    hotkey: String,
+) -> Result<OverlayConfig, String> {
+    state.overlay.set_hotkey(&app, hotkey)
+}
+
+#[tauri::command]
+fn set_overlay_position(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    position: String,
+) -> Result<OverlayConfig, String> {
+    let cfg = state.overlay.set_position(&app, position)?;
+    let (x, y) = overlay::anchor_normalized_coords(&cfg.position);
+    state
+        .server
+        .set_overlay_position_state(cfg.position.clone(), x, y);
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn set_overlay_expanded(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    expanded: bool,
+) -> Result<(), String> {
+    state.overlay.set_expanded(&app, expanded)
+}
+
+#[tauri::command]
+fn hide_overlay(app: AppHandle) {
+    set_overlay_visibility(&app, false, false);
+}
+
+/// Shows or hides the desktop overlay without modifying mic mute state,
+/// re-anchoring & restoring always-on-top when shown, broadcasting `overlayState`
+/// to the connected phone, and emitting `overlay:toggled` to the desktop UI.
+pub(crate) fn set_overlay_visibility(app: &AppHandle, visible: bool, focus: bool) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        if visible {
+            let _ = state.overlay.apply_window_geometry(app);
+            let _ = w.show();
+            let _ = w.set_always_on_top(true);
+            if focus {
+                let _ = w.set_focus();
+            }
+        } else {
+            let _ = w.hide();
+        }
+    }
+
+    state.server.set_overlay_visible_state(visible);
+    let current_muted = state.audio.settings.read().muted;
+    let _ = app.emit(
+        "overlay:toggled",
+        OverlayToggledPayload {
+            visible,
+            muted: current_muted,
+        },
+    );
+}
+
+fn toggle_overlay_and_mic(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+
+    let currently_visible = w.is_visible().unwrap_or(false);
+    let next_visible = !currently_visible;
+    let next_muted = !next_visible;
+
+    if next_visible {
+        let _ = state.overlay.apply_window_geometry(app);
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+    } else {
+        let _ = w.hide();
+    }
+
+    let mut dsp = state.audio.settings.read().clone();
+    dsp.muted = next_muted;
+    state.audio.update_settings(dsp);
+    state.server.send_mute_to_phone(next_muted);
+    state.server.set_overlay_visible_state(next_visible);
+
+    let _ = app.emit(
+        "overlay:toggled",
+        OverlayToggledPayload {
+            visible: next_visible,
+            muted: next_muted,
+        },
+    );
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        toggle_overlay_and_mic(app);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let _ = tray::setup_tray(&handle);
+
+            let phone_muted = Arc::new(AtomicBool::new(false));
+            let (asr, asr_tx) = AsrManager::new(handle.clone());
+            let audio = AudioEngine::new(phone_muted.clone(), Some(asr_tx));
+            let overlay = OverlayManager::load();
+            let init_pos_str = overlay.get_config().position;
+            let (init_x, init_y) = overlay::anchor_normalized_coords(&init_pos_str);
+
+            let handle_for_overlay = handle.clone();
+            let overlay_cb: server::OverlayCommandCallback =
+                Arc::new(move |cmd: server::PhoneOverlayCommand| match cmd {
+                    server::PhoneOverlayCommand::SetVisible(visible) => {
+                        set_overlay_visibility(&handle_for_overlay, visible, false);
+                        if visible {
+                            let _ = handle_for_overlay.emit(
+                                "phone:action",
+                                PhoneActionPayload {
+                                    label: "Overlay shown".to_string(),
+                                    tone: "nominal".to_string(),
+                                },
+                            );
+                        }
+                    }
+                    server::PhoneOverlayCommand::MoveNormalized { x, y } => {
+                        if let Some(w) = handle_for_overlay.get_webview_window("main") {
+                            let _ = overlay::move_overlay_normalized(&w, x, y);
+                        }
+                        if let Some(st) = handle_for_overlay.try_state::<AppState>() {
+                            st.overlay.invalidate_cached_rect();
+                            st.server.update_overlay_coords_silent(x, y);
+                        }
+                    }
+                    server::PhoneOverlayCommand::SetPosition(position) => {
+                        if let Some(st) = handle_for_overlay.try_state::<AppState>() {
+                            if let Ok(cfg) = st.overlay.set_position(&handle_for_overlay, position) {
+                                let (ax, ay) = overlay::anchor_normalized_coords(&cfg.position);
+                                st.server
+                                    .set_overlay_position_state(cfg.position.clone(), ax, ay);
+                                let _ =
+                                    handle_for_overlay.emit("overlay:position", cfg.position.clone());
+                                let label = if cfg.position == "top-center" {
+                                    "Moved to top"
+                                } else {
+                                    "Moved to bottom"
+                                };
+                                let _ = handle_for_overlay.emit(
+                                    "phone:action",
+                                    PhoneActionPayload {
+                                        label: label.to_string(),
+                                        tone: "nominal".to_string(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    server::PhoneOverlayCommand::SetTab(tab) => {
+                        if matches!(tab.as_str(), "none" | "qr" | "settings") {
+                            let _ = handle_for_overlay.emit("phone:set-tab", tab);
+                        }
+                    }
+                });
+            let server = ServerState::new(
+                audio.ingress.clone(),
+                (init_pos_str, init_x, init_y),
+                Some(overlay_cb),
+            );
+
+            // Anchor overlay pill on primary monitor and register configured global hotkey
+            let _ = overlay.apply_window_geometry(&handle);
+            overlay.register_initial_hotkey(&handle);
+
+            // Spawn local HTTPS + WSS server
+            let server_for_task = server.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = start_https_server(server_for_task).await {
+                    eprintln!("myke HTTPS server error: {}", e);
+                }
+            });
+
+            // Sync phone_muted atomic and emit 30Hz telemetry to UI
+            let telemetry_ref = audio.telemetry.clone();
+            let phone_status_ref = server.phone_status.clone();
+            let phone_muted_sync = phone_muted.clone();
+            let app_emit = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_millis(33));
+                loop {
+                    interval.tick().await;
+                    let ps = phone_status_ref.read().clone();
+                    phone_muted_sync.store(ps.phone_muted, Ordering::Relaxed);
+                    let snap = telemetry_ref.read().clone();
+                    let _ = app_emit.emit("audio:telemetry", snap);
+                    let _ = app_emit.emit("phone:status", ps);
+                }
+            });
+
+            app.manage(AppState {
+                server,
+                audio,
+                asr,
+                overlay,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_pairing_info,
+            regenerate_token,
+            set_interface_ip,
+            get_phone_status,
+            get_dsp_settings,
+            set_dsp_settings,
+            list_audio_devices,
+            get_active_device,
+            select_audio_device,
+            play_test_tone,
+            get_asr_status,
+            set_asr_enabled,
+            select_asr_model,
+            get_overlay_config,
+            set_hotkey,
+            set_overlay_position,
+            set_overlay_expanded,
+            hide_overlay,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running myke");
+}
