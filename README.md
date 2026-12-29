@@ -105,3 +105,9 @@ cargo test
   - Click **Test** in the **Audio** tab — you should see the input meter jump in Discord/OBS/Windows Sound Settings even without a phone connected.
 - **No desktop sound after installing VB-Cable:**
   - Open **Windows Settings → System → Sound → Output** and switch your default output back from `CABLE Input` / `CABLE In 16ch` to your speakers or headphones.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
