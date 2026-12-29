@@ -239,7 +239,7 @@ impl ServerState {
 }
 
 pub async fn start_https_server(state: ServerState) -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let ip = state.selected_ip.read().clone();
     let tls_mat = tls::ensure_tls_cert(&ip)?;

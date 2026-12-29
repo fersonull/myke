@@ -25,12 +25,13 @@ deps/
 2. Click **Install Driver** and reboot Windows if prompted.
 3. **Restore your speakers:** VB-Cable's installer sometimes switches Windows' default playback device to `CABLE Input` or `CABLE In 16ch`. Open **Windows Settings → System → Sound → Output** and set your normal speakers/headphones back as the default output.
 
-### 2. Install & Launch `myke`
+### 2. Download & Launch `myke`
 
-1. Run the Windows installer **`myke_0.1.0_x64-setup.exe`** (or launch the portable **`myke.exe`** directly).
-2. When prompted by **Windows Defender Firewall**, allow `myke` on **Private networks** so your phone can connect over local Wi-Fi.
-3. Open the **Audio** tab on the `myke` pill overlay and confirm **`CABLE Input (VB-Audio Virtual Cable)`** is selected (auto-selected by default). Click **Test** to play a 440 Hz verification chime directly through the cable.
-4. In **Discord, Zoom, OBS, or Windows Sound Settings**, pick **`CABLE Output (VB-Audio Virtual Cable)`** as your **Microphone / Input** device.
+1. Download the latest standalone Windows executable (**`myke.exe`**) or installer (**`myke_0.1.0_x64-setup.exe`**) from the **[Releases](../../releases)** page.
+2. Run **`myke_0.1.0_x64-setup.exe`** to install (or launch portable **`myke.exe`** directly).
+3. When prompted by **Windows Defender Firewall**, allow `myke` on **Private networks** so your phone can connect over local Wi-Fi.
+4. Open the **Audio** tab on the `myke` pill overlay and confirm **`CABLE Input (VB-Audio Virtual Cable)`** is selected (auto-selected by default). Click **Test** to play a 440 Hz verification chime directly through the cable.
+5. In **Discord, Zoom, OBS, or Windows Sound Settings**, pick **`CABLE Output (VB-Audio Virtual Cable)`** as your **Microphone / Input** device.
 
 ---
 
