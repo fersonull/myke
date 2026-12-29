@@ -104,7 +104,6 @@ export function BarSlider({
       aria-valuemax={max}
       aria-valuenow={value}
       aria-valuetext={valueText}
-      title="Drag to adjust, double-click to reset"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}

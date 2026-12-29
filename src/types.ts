@@ -62,13 +62,16 @@ export interface TelemetrySnapshot {
   connected: boolean;
 }
 
-export type OverlayPosition = "bottom-center" | "top-center";
+export type OverlayPosition = "bottom-center" | "top-center" | "left-center" | "right-center";
+export type OverlayOrientation = "horizontal" | "vertical";
 export type HotkeyMode = "toggle" | "ptt";
 
 export interface OverlayConfig {
   hotkey: string;
   position: string;
   hotkeyMode?: string;
+  orientation?: OverlayOrientation;
+  verticalSide?: "left" | "right";
 }
 
 export interface StartupConfig {

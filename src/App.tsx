@@ -11,6 +11,7 @@ import {
   playConnected,
   playDisconnected,
   playMute,
+  playTweak,
   playUnmute,
   setSoundCuesEnabled,
 } from "./lib/sounds";
@@ -20,6 +21,7 @@ import type {
   DspSettings,
   HotkeyMode,
   OverlayConfig,
+  OverlayOrientation,
   OverlayPosition,
   OverlayToggledEvent,
   PairingInfo,
@@ -53,7 +55,21 @@ const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
   hotkey: "CommandOrControl+Shift+M",
   position: "bottom-center",
   hotkeyMode: "toggle",
+  orientation: "horizontal",
+  verticalSide: "left",
 };
+
+const AUTO_COMPACT_KEY = "myke.autoCompactSec";
+
+function loadAutoCompactSec(): number {
+  try {
+    const v = Number(localStorage.getItem(AUTO_COMPACT_KEY));
+    if (v === 5 || v === 10 || v === 30) return v;
+  } catch {
+    // ignore
+  }
+  return 0;
+}
 
 const DEFAULT_STARTUP_CONFIG: StartupConfig = {
   launchAtStartup: false,
@@ -94,6 +110,8 @@ export function App() {
   });
   const [mountedTab, setMountedTab] = useState<PopoverTab>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const [autoCompactSec, setAutoCompactSec] = useState<number>(() => loadAutoCompactSec());
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const [soundCues, setSoundCues] = useState<boolean>(() => getSoundCuesEnabled());
   const [toast, setToast] = useState<ActionToastState | null>(null);
@@ -104,12 +122,15 @@ export function App() {
   const transitionGenRef = useRef(0);
   const closeTimerRef = useRef<number | null>(null);
 
-  // Idle auto-clear timer (4500ms after mouse leaves while popover is open & not recording)
+  // Idle auto-clear & auto-compact timers
   const hoveredRef = useRef(false);
   const recordingHotkeyRef = useRef(false);
   const idleTimerRef = useRef<number | null>(null);
+  const autoCompactTimerRef = useRef<number | null>(null);
+  const autoCompactSecRef = useRef(autoCompactSec);
 
   recordingHotkeyRef.current = recordingHotkey;
+  autoCompactSecRef.current = autoCompactSec;
 
   // Toast & caption timers
   const toastIdRef = useRef(0);
@@ -160,6 +181,25 @@ export function App() {
     }, 1800);
   }, []);
 
+  const clearAutoCompactTimer = useCallback(() => {
+    if (autoCompactTimerRef.current !== null) {
+      window.clearTimeout(autoCompactTimerRef.current);
+      autoCompactTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAutoCompact = useCallback(() => {
+    clearAutoCompactTimer();
+    const sec = autoCompactSecRef.current;
+    if (sec <= 0 || hoveredRef.current || mountedTabRef.current !== null) return;
+    autoCompactTimerRef.current = window.setTimeout(() => {
+      autoCompactTimerRef.current = null;
+      if (!hoveredRef.current && mountedTabRef.current === null && autoCompactSecRef.current > 0) {
+        setCompact(true);
+      }
+    }, sec * 1000);
+  }, [clearAutoCompactTimer]);
+
   const clearIdleTimer = useCallback(() => {
     if (idleTimerRef.current !== null) {
       window.clearTimeout(idleTimerRef.current);
@@ -182,7 +222,7 @@ export function App() {
       setMountedTab(null);
       void invoke("set_overlay_expanded", { expanded: false });
     },
-    [clearCloseTimer, clearIdleTimer]
+    [clearCloseTimer, clearIdleTimer, clearAutoCompactTimer]
   );
 
   const closePopover = useCallback(
@@ -229,10 +269,26 @@ export function App() {
     }
   }, [popoverOpen, recordingHotkey, clearIdleTimer, scheduleIdleClose]);
 
+  // Arm/clear auto-compact timer when popover closes or setting changes
+  useEffect(() => {
+    if (mountedTab !== null || autoCompactSec <= 0) {
+      clearAutoCompactTimer();
+    } else if (!hoveredRef.current && !compact) {
+      scheduleAutoCompact();
+    }
+  }, [mountedTab, autoCompactSec, compact, clearAutoCompactTimer, scheduleAutoCompact]);
+
+  // Sync compact & auto-compact UI prefs to Rust ServerState for phone Desktop Tweaks sheet
+  useEffect(() => {
+    void invoke("sync_ui_prefs", { compact, autoCompactSec }).catch(() => {});
+  }, [compact, autoCompactSec]);
+
   const openOrSwitchTab = useCallback(
     async (nextTab: Exclude<PopoverTab, null>) => {
       clearCloseTimer();
       clearIdleTimer();
+      clearAutoCompactTimer();
+      setCompact(false);
       const gen = ++transitionGenRef.current;
 
       // Already open: switch tab directly with zero window resize or opacity toggle
@@ -265,7 +321,7 @@ export function App() {
         });
       });
     },
-    [clearCloseTimer, clearIdleTimer]
+    [clearCloseTimer, clearIdleTimer, clearAutoCompactTimer]
   );
 
   const refreshDevices = useCallback(async () => {
@@ -335,13 +391,16 @@ export function App() {
               showToast(next.phoneMuted ? "Muted" : "Unmuted", next.phoneMuted ? "live" : "nominal");
             } else if (prev.aec !== next.aec) {
               showToast(next.aec ? "Echo cancel on" : "Echo cancel off", next.aec ? "nominal" : "neutral");
+              playTweak();
             } else if (prev.agc !== next.agc) {
               showToast(next.agc ? "Auto gain on" : "Auto gain off", next.agc ? "nominal" : "neutral");
+              playTweak();
             } else if (prev.browserNs !== next.browserNs) {
               showToast(
                 next.browserNs ? "Noise filter on" : "Noise filter off",
                 next.browserNs ? "nominal" : "neutral"
               );
+              playTweak();
             }
           }
         }
@@ -359,12 +418,27 @@ export function App() {
         const label = e.payload?.label;
         if (label) {
           showToast(label, e.payload.tone ?? "nominal");
+          playTweak();
         }
       }),
       listen<string>("overlay:position", (e) => {
         const pos = e.payload;
-        if (pos === "top-center" || pos === "bottom-center") {
-          setOverlayConfig((prev) => ({ ...prev, position: pos }));
+        if (
+          pos === "top-center" ||
+          pos === "bottom-center" ||
+          pos === "left-center" ||
+          pos === "right-center"
+        ) {
+          setOverlayConfig((prev) => ({
+            ...prev,
+            position: pos,
+            verticalSide:
+              pos === "left-center"
+                ? "left"
+                : pos === "right-center"
+                ? "right"
+                : prev.verticalSide,
+          }));
         }
       }),
       listen<string>("phone:set-tab", (e) => {
@@ -373,6 +447,29 @@ export function App() {
           void openOrSwitchTab(tab);
         } else if (tab === "none") {
           closePopover();
+        }
+      }),
+      listen<DspSettings>("dsp:updated", (e) => {
+        setSettings(e.payload);
+      }),
+      listen<OverlayConfig>("overlay:config", (e) => {
+        setOverlayConfig(e.payload);
+      }),
+      listen<{ compact?: boolean; autoCompactSec?: number }>("phone:ui-prefs", (e) => {
+        const p = e.payload;
+        if (typeof p.compact === "boolean") {
+          if (p.compact && mountedTabRef.current !== null) {
+            closePopover(true);
+          }
+          setCompact(p.compact);
+        }
+        if (typeof p.autoCompactSec === "number") {
+          setAutoCompactSec(p.autoCompactSec);
+          try {
+            localStorage.setItem(AUTO_COMPACT_KEY, String(p.autoCompactSec));
+          } catch {
+            // ignore
+          }
         }
       }),
       listen<OverlayToggledEvent>("overlay:toggled", (e) => {
@@ -417,12 +514,13 @@ export function App() {
     return () => {
       clearCloseTimer();
       clearIdleTimer();
+      clearAutoCompactTimer();
       if (toastHideTimerRef.current !== null) window.clearTimeout(toastHideTimerRef.current);
       if (toastUnmountTimerRef.current !== null) window.clearTimeout(toastUnmountTimerRef.current);
       if (captionTimerRef.current !== null) window.clearTimeout(captionTimerRef.current);
       unlisteners.forEach((p) => p.then((fn) => fn()));
     };
-  }, [clearCloseTimer, clearIdleTimer, closePopover, openOrSwitchTab, refreshDevices, showToast]);
+  }, [clearAutoCompactTimer, clearCloseTimer, clearIdleTimer, closePopover, openOrSwitchTab, refreshDevices, showToast]);
 
   // Studio sound cues on genuine connection transitions
   useEffect(() => {
@@ -515,6 +613,23 @@ export function App() {
     setOverlayConfig(next);
   };
 
+  const handleSetOrientation = async (orientation: OverlayOrientation) => {
+    const next = await invoke<OverlayConfig>("set_overlay_orientation", { orientation });
+    setOverlayConfig(next);
+  };
+
+  const handleSetAutoCompactSec = (sec: number) => {
+    setAutoCompactSec(sec);
+    try {
+      localStorage.setItem(AUTO_COMPACT_KEY, String(sec));
+    } catch {
+      // ignore
+    }
+    if (sec === 0) {
+      clearAutoCompactTimer();
+    }
+  };
+
   const handleSetHotkeyMode = async (mode: HotkeyMode) => {
     const next = await invoke<OverlayConfig>("set_hotkey_mode", { mode });
     setOverlayConfig(next);
@@ -564,6 +679,8 @@ export function App() {
   };
 
   const isTop = overlayConfig.position === "top-center";
+  const isVertical = overlayConfig.orientation === "vertical";
+  const isVerticalRight = overlayConfig.verticalSide === "right";
 
   const popoverEl = mountedTab !== null && (
     <OverlayPopover
@@ -602,6 +719,9 @@ export function App() {
       onSetRecordingHotkey={setRecordingHotkey}
       onSetHotkey={handleSetHotkey}
       onSetPosition={handleSetPosition}
+      onSetOrientation={handleSetOrientation}
+      autoCompactSec={autoCompactSec}
+      onSetAutoCompactSec={handleSetAutoCompactSec}
     />
   );
 
@@ -611,31 +731,55 @@ export function App() {
       muted={settings.muted}
       activeTab={mountedTab}
       popoverOpen={popoverOpen}
+      compact={compact}
+      vertical={isVertical}
       onToggleMute={() => updateSettings({ muted: !settings.muted })}
       onToggleTab={handleToggleTab}
+      onToggleCompact={() => {
+        clearAutoCompactTimer();
+        if (mountedTabRef.current !== null) closePopover();
+        setCompact((c) => !c);
+      }}
+      onExpandFromCompact={() => {
+        clearAutoCompactTimer();
+        setCompact(false);
+      }}
       onHide={handleHide}
     />
   );
 
+  const rootClass = isVertical
+    ? `overlay-root orient-vertical ${isVerticalRight ? "side-right" : "side-left"}`
+    : `overlay-root ${isTop ? "anchor-top" : "anchor-bottom"}`;
+
   return (
     <div
-      class={`overlay-root ${isTop ? "anchor-top" : "anchor-bottom"}`}
+      class={rootClass}
       onMouseEnter={() => {
         hoveredRef.current = true;
         clearIdleTimer();
+        clearAutoCompactTimer();
       }}
       onMouseLeave={() => {
         hoveredRef.current = false;
         scheduleIdleClose();
+        scheduleAutoCompact();
       }}
       onPointerDown={() => {
         clearIdleTimer();
+        clearAutoCompactTimer();
       }}
       onKeyDown={() => {
         clearIdleTimer();
+        clearAutoCompactTimer();
       }}
     >
-      {isTop ? (
+      {isVertical ? (
+        <>
+          {pillEl}
+          {popoverEl}
+        </>
+      ) : isTop ? (
         <>
           {pillEl}
           {popoverEl}
@@ -653,7 +797,11 @@ export function App() {
           placement={isTop ? "below" : "above"}
         />
       )}
-      <ActionToast toast={toast} placement={isTop ? "below" : "above"} />
+      <ActionToast
+        toast={toast}
+        placement={isVertical ? "vertical" : isTop ? "below" : "above"}
+        verticalSide={overlayConfig.verticalSide}
+      />
     </div>
   );
 }

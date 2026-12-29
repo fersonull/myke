@@ -57,6 +57,82 @@ function haptic(ms = 10): void {
   }
 }
 
+type MicMode = "phone" | "headset" | "studio";
+
+function classifyMicMode(device: MediaDeviceInfo | undefined, index: number): MicMode {
+  const lbl = (device?.label || "").toLowerCase();
+  if (/headset|bluetooth|\bbt\b|buds|airpods|earpiece|wired|handsfree/.test(lbl)) {
+    return "headset";
+  }
+  if (/usb|condenser|external|podcast|rode|shure|blue/.test(lbl)) {
+    return "studio";
+  }
+  if (!lbl && index === 2) return "headset";
+  if (index === 2) return "headset";
+  return "phone";
+}
+
+function friendlyError(raw: string): string {
+  const s = (raw || "").toLowerCase();
+  if (!s) return "Connection lost — reconnecting";
+  if (s.includes("revoked") || s.includes("expired") || s.includes("401") || s.includes("403")) {
+    return "Session expired — scan QR again";
+  }
+  if (s.includes("notallowed") || s.includes("permission") || s.includes("denied")) {
+    return "Allow microphone in settings";
+  }
+  if (s.includes("notfound") || s.includes("no device") || s.includes("requested device")) {
+    return "No microphone found";
+  }
+  if (
+    s.includes("connectexception") ||
+    s.includes("econnrefused") ||
+    s.includes("timeout") ||
+    s.includes("unknownhost") ||
+    s.includes("unreachable") ||
+    s.includes("failed to connect") ||
+    s.includes("network")
+  ) {
+    return "Can't reach laptop — check Wi-Fi";
+  }
+  if (s.includes("websocket") || s.includes("socket") || s.includes("closed") || s.includes("reset")) {
+    return "Connection lost — reconnecting";
+  }
+  return "Can't reach laptop — check Wi-Fi";
+}
+
+function MicModeSvg({ mode, className }: { mode: MicMode; className: string }) {
+  if (mode === "headset") {
+    return (
+      <svg class={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 13v-1a8 8 0 0 1 16 0v1" />
+        <rect x="3" y="12" width="4" height="6" rx="1.8" />
+        <rect x="17" y="12" width="4" height="6" rx="1.8" />
+        <path d="M19 18v1a2 2 0 0 1-2 2h-4" />
+      </svg>
+    );
+  }
+  if (mode === "studio") {
+    return (
+      <svg class={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="8.5" y="2.5" width="7" height="11" rx="3.5" />
+        <line x1="9" y1="6.5" x2="15" y2="6.5" />
+        <line x1="9" y1="9.5" x2="15" y2="9.5" />
+        <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+        <line x1="12" y1="17.5" x2="12" y2="21" />
+        <line x1="8.5" y1="21" x2="15.5" y2="21" />
+      </svg>
+    );
+  }
+  return (
+    <svg class={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0" />
+      <line x1="12" y1="18" x2="12" y2="21" />
+    </svg>
+  );
+}
+
 export function App() {
   const [target, setTarget] = useState<PairingTarget | null>(() => loadStoredTarget());
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -75,9 +151,9 @@ export function App() {
   const [browserNs, setBrowserNs] = useState(false);
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
   const [overlayVisible, setOverlayVisible] = useState(true);
-  const [overlayPosition, setOverlayPosition] = useState<"top-center" | "bottom-center">(
-    "bottom-center"
-  );
+  const [overlayPosition, setOverlayPosition] = useState<
+    "top-center" | "bottom-center" | "left-center" | "right-center"
+  >("bottom-center");
   const [remoteTab, setRemoteTab] = useState<"none" | "qr" | "settings">("none");
   const [holdTipText, setHoldTipText] = useState<string | null>(null);
   const [versionWarn, setVersionWarn] = useState<string | null>(null);
@@ -86,10 +162,27 @@ export function App() {
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
 
+  // Connected vertical 2-screen state (0 = Mic/Remote, 1 = Desktop Tweaks full screen)
+  const [vPage, setVPage] = useState<0 | 1>(0);
+  const [tweaks, setTweaks] = useState({
+    orientation: "horizontal" as "horizontal" | "vertical",
+    compact: false,
+    autoCompactSec: 0,
+    preset: "natural",
+    gainDb: 0,
+    denoiseEnabled: true,
+    gateEnabled: true,
+    monitorEnabled: false,
+  });
+
   // Refs for real-time loops & callbacks
   const ringCanvasRef = useRef<HTMLCanvasElement>(null);
+  const vStageRef = useRef<HTMLDivElement>(null);
+  const vStageTrackRef = useRef<HTMLDivElement>(null);
   const pagerRef = useRef<HTMLDivElement>(null);
   const pagerTrackRef = useRef<HTMLDivElement>(null);
+  const tweaksScrollRef = useRef<HTMLDivElement>(null);
+  const gainTrackRef = useRef<HTMLDivElement>(null);
   const touchpadRef = useRef<HTMLDivElement>(null);
   const miniPillRef = useRef<HTMLDivElement>(null);
   const padCoordsRef = useRef<HTMLSpanElement>(null);
@@ -109,6 +202,8 @@ export function App() {
   const optsRef = useRef({ aec, agc, browserNs, deviceId: selectedDeviceId });
   const targetRef = useRef(target);
   const currentPageRef = useRef<0 | 1>(currentPage);
+  const vPageRef = useRef<0 | 1>(vPage);
+  const orientationRef = useRef<"horizontal" | "vertical">(tweaks.orientation);
   const pttModeRef = useRef(pttMode);
   const pttHeldRef = useRef(false);
 
@@ -117,6 +212,8 @@ export function App() {
   optsRef.current = { aec, agc, browserNs, deviceId: selectedDeviceId };
   targetRef.current = target;
   currentPageRef.current = currentPage;
+  vPageRef.current = vPage;
+  orientationRef.current = tweaks.orientation;
   pttModeRef.current = pttMode;
 
   // Touchpad smooth state
@@ -158,8 +255,9 @@ export function App() {
     const rect = padEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const s = padStateRef.current;
-    const pillW = 62;
-    const pillH = 16;
+    const isVert = orientationRef.current === "vertical";
+    const pillW = isVert ? 16 : 62;
+    const pillH = isVert ? 62 : 16;
     const pad = 10;
     const usableW = Math.max(1, rect.width - pillW - pad * 2);
     const usableH = Math.max(1, rect.height - pillH - pad * 2);
@@ -170,6 +268,10 @@ export function App() {
       padCoordsRef.current.textContent = `${Math.round(s.padX * 100)}% ${Math.round(s.padY * 100)}%`;
     }
   }, []);
+
+  useEffect(() => {
+    requestAnimationFrame(paintMiniPill);
+  }, [tweaks.orientation, paintMiniPill]);
 
   const tickTouchpad = useCallback(() => {
     const s = padStateRef.current;
@@ -304,10 +406,15 @@ export function App() {
                 saveStoredTarget(null);
                 setTarget(null);
                 void stopSession();
-                setStatusOverride("Session revoked");
-                setErrorMsg("Session revoked — scan new desktop QR");
+                setStatusOverride("Session expired");
+                setErrorMsg("Session expired — scan QR again");
               } else if (msg.type === "overlayPosition") {
-                if (msg.position === "top-center" || msg.position === "bottom-center") {
+                if (
+                  msg.position === "top-center" ||
+                  msg.position === "bottom-center" ||
+                  msg.position === "left-center" ||
+                  msg.position === "right-center"
+                ) {
                   setOverlayPosition(msg.position);
                 }
                 const s = padStateRef.current;
@@ -316,15 +423,37 @@ export function App() {
                   s.padY = s.targetY = s.lastSentY = clamp01(msg.y);
                   paintMiniPill();
                 }
+              } else if (msg.type === "desktopTweaks") {
+                setTweaks((prev) => ({
+                  orientation:
+                    msg.orientation === "vertical" || msg.orientation === "horizontal"
+                      ? msg.orientation
+                      : prev.orientation,
+                  compact: typeof msg.compact === "boolean" ? msg.compact : prev.compact,
+                  autoCompactSec:
+                    typeof msg.autoCompactSec === "number"
+                      ? msg.autoCompactSec
+                      : prev.autoCompactSec,
+                  preset: typeof msg.preset === "string" ? msg.preset : prev.preset,
+                  gainDb: typeof msg.gainDb === "number" ? msg.gainDb : prev.gainDb,
+                  denoiseEnabled:
+                    typeof msg.denoiseEnabled === "boolean"
+                      ? msg.denoiseEnabled
+                      : prev.denoiseEnabled,
+                  gateEnabled:
+                    typeof msg.gateEnabled === "boolean" ? msg.gateEnabled : prev.gateEnabled,
+                  monitorEnabled:
+                    typeof msg.monitorEnabled === "boolean"
+                      ? msg.monitorEnabled
+                      : prev.monitorEnabled,
+                }));
               }
             } catch {
               // ignore malformed JSON
             }
           },
           onError: (msg) => {
-            const cur = targetRef.current;
-            const addr = cur ? `${cur.host}:${cur.port}` : "desktop";
-            setErrorMsg(`${addr} — ${msg}`);
+            setErrorMsg(friendlyError(msg));
           },
           onClose: () => {
             setWsConnected(false);
@@ -480,7 +609,7 @@ export function App() {
         setStatusOverride(null);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e || "Failed to connect");
-        setErrorMsg(`${t.host}:${t.port} — ${msg}`);
+        setErrorMsg(friendlyError(msg));
         setStatusOverride(null);
       }
     },
@@ -596,39 +725,72 @@ export function App() {
     [paintMiniPill]
   );
 
+  const goToVPage = useCallback((next: 0 | 1, withHaptic = false) => {
+    const changed = next !== vPageRef.current;
+    vPageRef.current = next;
+    setVPage(next);
+    if (vStageTrackRef.current) {
+      vStageTrackRef.current.classList.remove("dragging");
+      vStageTrackRef.current.style.transform = "";
+    }
+    if (changed && withHaptic) {
+      haptic(8);
+    }
+  }, []);
+
   useEffect(() => {
+    const stage = vStageRef.current;
+    const vTrack = vStageTrackRef.current;
     const pager = pagerRef.current;
     const track = pagerTrackRef.current;
-    if (!pager || !track) return;
+    if (!stage || !vTrack || !pager || !track) return;
 
     let tracking = false;
     let locked: "h" | "v" | null = null;
     let startX = 0;
     let startY = 0;
     let dx = 0;
+    let dy = 0;
     let lastX = 0;
+    let lastY = 0;
     let lastTime = 0;
-    let velocity = 0;
+    let velocityX = 0;
+    let velocityY = 0;
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length !== 1) return;
       const touch = e.touches[0];
-      if (
+      const targetNode = e.target as Node;
+
+      if (vPageRef.current === 1) {
+        // On Desktop Tweaks page: only allow swipe-down when scrolled to top (or dragging header)
+        const scrollTop = tweaksScrollRef.current?.scrollTop ?? 0;
+        const onHeader = Boolean((e.target as HTMLElement)?.closest?.(".tweaks-header"));
+        if (scrollTop > 0 && !onHeader) {
+          tracking = false;
+          return;
+        }
+      } else if (
         currentPageRef.current === 1 &&
-        touchpadRef.current?.contains(e.target as Node) &&
+        touchpadRef.current?.contains(targetNode) &&
         touch.clientX >= 34
       ) {
+        // Conflict protection: never hijack touchpad drags on Remote page
         tracking = false;
         return;
       }
+
       tracking = true;
       locked = null;
       startX = touch.clientX;
       startY = touch.clientY;
       dx = 0;
+      dy = 0;
       lastX = touch.clientX;
+      lastY = touch.clientY;
       lastTime = performance.now();
-      velocity = 0;
+      velocityX = 0;
+      velocityY = 0;
     };
 
     const onTouchMove = (e: TouchEvent) => {
@@ -638,73 +800,102 @@ export function App() {
       const curDy = touch.clientY - startY;
 
       if (locked === null) {
-        if (Math.abs(curDx) > 8 && Math.abs(curDx) > Math.abs(curDy)) {
+        if (vPageRef.current === 0 && Math.abs(curDx) > 8 && Math.abs(curDx) > Math.abs(curDy)) {
           locked = "h";
           track.classList.add("dragging");
-        } else if (Math.abs(curDy) > 8) {
-          locked = "v";
-          tracking = false;
-          return;
+        } else if (Math.abs(curDy) > 10 && Math.abs(curDy) > Math.abs(curDx)) {
+          if (vPageRef.current === 0 && curDy < -10) {
+            locked = "v";
+            vTrack.classList.add("dragging");
+          } else if (vPageRef.current === 1 && curDy > 10) {
+            locked = "v";
+            vTrack.classList.add("dragging");
+          } else {
+            tracking = false;
+            return;
+          }
         } else {
           return;
         }
       }
 
-      if (locked !== "h") return;
       e.preventDefault();
-
       const now = performance.now();
       const dt = Math.max(1, now - lastTime);
-      velocity = (touch.clientX - lastX) / dt;
+      velocityX = (touch.clientX - lastX) / dt;
+      velocityY = (touch.clientY - lastY) / dt;
       lastX = touch.clientX;
-      lastTime = now;
+      lastY = touch.clientY;
       dx = curDx;
+      dy = curDy;
 
-      const vw = pager.clientWidth || window.innerWidth || 360;
-      let effectiveDx = curDx;
-      if (
-        (currentPageRef.current === 0 && curDx > 0) ||
-        (currentPageRef.current === 1 && curDx < 0)
-      ) {
-        effectiveDx = curDx * 0.28;
+      if (locked === "h") {
+        const vw = pager.clientWidth || window.innerWidth || 360;
+        let effectiveDx = curDx;
+        if (
+          (currentPageRef.current === 0 && curDx > 0) ||
+          (currentPageRef.current === 1 && curDx < 0)
+        ) {
+          effectiveDx = curDx * 0.28;
+        }
+        const offsetPx = -currentPageRef.current * vw + effectiveDx;
+        track.style.transform = `translate3d(${offsetPx.toFixed(1)}px, 0, 0)`;
+      } else if (locked === "v") {
+        const vh = stage.clientHeight || window.innerHeight || 720;
+        let effectiveDy = curDy;
+        if (
+          (vPageRef.current === 0 && curDy > 0) ||
+          (vPageRef.current === 1 && curDy < 0)
+        ) {
+          effectiveDy = curDy * 0.28;
+        }
+        const offsetY = -vPageRef.current * vh + effectiveDy;
+        vTrack.style.transform = `translate3d(0, ${offsetY.toFixed(1)}px, 0)`;
       }
-      const offsetPx = -currentPageRef.current * vw + effectiveDx;
-      track.style.transform = `translate3d(${offsetPx.toFixed(1)}px, 0, 0)`;
     };
 
     const finishSwipe = () => {
       if (!tracking) return;
       tracking = false;
-      if (locked !== "h") {
-        locked = null;
-        return;
-      }
+      const mode = locked;
       locked = null;
+      if (!mode) return;
 
-      const vw = pager.clientWidth || window.innerWidth || 360;
-      let nextPage: 0 | 1 = currentPageRef.current;
-      if (currentPageRef.current === 0 && (dx < -vw * 0.24 || velocity < -0.35)) {
-        nextPage = 1;
-      } else if (currentPageRef.current === 1 && (dx > vw * 0.24 || velocity > 0.35)) {
-        nextPage = 0;
+      if (mode === "h") {
+        const vw = pager.clientWidth || window.innerWidth || 360;
+        let nextPage: 0 | 1 = currentPageRef.current;
+        if (currentPageRef.current === 0 && (dx < -vw * 0.24 || velocityX < -0.35)) {
+          nextPage = 1;
+        } else if (currentPageRef.current === 1 && (dx > vw * 0.24 || velocityX > 0.35)) {
+          nextPage = 0;
+        }
+        goToPage(nextPage, true);
+      } else if (mode === "v") {
+        const vh = stage.clientHeight || window.innerHeight || 720;
+        let nextV: 0 | 1 = vPageRef.current;
+        if (vPageRef.current === 0 && (dy < -vh * 0.16 || velocityY < -0.35)) {
+          nextV = 1;
+        } else if (vPageRef.current === 1 && (dy > vh * 0.16 || velocityY > 0.35)) {
+          nextV = 0;
+        }
+        goToVPage(nextV, true);
       }
-      goToPage(nextPage, true);
     };
 
-    pager.addEventListener("touchstart", onTouchStart, { passive: true });
-    pager.addEventListener("touchmove", onTouchMove, { passive: false });
-    pager.addEventListener("touchend", finishSwipe, { passive: true });
-    pager.addEventListener("touchcancel", finishSwipe, { passive: true });
+    stage.addEventListener("touchstart", onTouchStart, { passive: true });
+    stage.addEventListener("touchmove", onTouchMove, { passive: false });
+    stage.addEventListener("touchend", finishSwipe, { passive: true });
+    stage.addEventListener("touchcancel", finishSwipe, { passive: true });
     window.addEventListener("resize", paintMiniPill);
 
     return () => {
-      pager.removeEventListener("touchstart", onTouchStart);
-      pager.removeEventListener("touchmove", onTouchMove);
-      pager.removeEventListener("touchend", finishSwipe);
-      pager.removeEventListener("touchcancel", finishSwipe);
+      stage.removeEventListener("touchstart", onTouchStart);
+      stage.removeEventListener("touchmove", onTouchMove);
+      stage.removeEventListener("touchend", finishSwipe);
+      stage.removeEventListener("touchcancel", finishSwipe);
       window.removeEventListener("resize", paintMiniPill);
     };
-  }, [goToPage, paintMiniPill]);
+  }, [goToPage, goToVPage, paintMiniPill]);
 
   // 48-tick acoustic ring animation loop
   useEffect(() => {
@@ -842,13 +1033,21 @@ export function App() {
     wsRef.current?.sendText(JSON.stringify({ type: "setOverlayVisible", visible: next }));
   };
 
-  const snapOverlay = (pos: "top-center" | "bottom-center") => {
+  const snapOverlay = (pos: "top-center" | "bottom-center" | "left-center" | "right-center") => {
     if (!wsConnected) return;
     haptic(10);
     setOverlayPosition(pos);
     const s = padStateRef.current;
-    s.targetX = s.padX = s.lastSentX = 0.5;
-    s.targetY = s.padY = s.lastSentY = pos === "top-center" ? 0.0 : 1.0;
+    if (pos === "left-center") {
+      s.targetX = s.padX = s.lastSentX = 0.0;
+      s.targetY = s.padY = s.lastSentY = 0.5;
+    } else if (pos === "right-center") {
+      s.targetX = s.padX = s.lastSentX = 1.0;
+      s.targetY = s.padY = s.lastSentY = 0.5;
+    } else {
+      s.targetX = s.padX = s.lastSentX = 0.5;
+      s.targetY = s.padY = s.lastSentY = pos === "top-center" ? 0.0 : 1.0;
+    }
     paintMiniPill();
     wsRef.current?.sendText(JSON.stringify({ type: "setOverlayPosition", position: pos }));
   };
@@ -859,6 +1058,30 @@ export function App() {
     const next = remoteTab === tab ? "none" : tab;
     setRemoteTab(next);
     wsRef.current?.sendText(JSON.stringify({ type: "setOverlayTab", tab: next }));
+  };
+
+  const sendTweaksUpdate = (patch: Record<string, unknown>) => {
+    setTweaks((prev) => ({ ...prev, ...patch }));
+    if (!wsConnected) return;
+    haptic(8);
+    wsRef.current?.sendText(JSON.stringify({ type: "updateDesktopTweaks", ...patch }));
+  };
+
+  const updateGainFromClientX = (clientX: number) => {
+    const el = gainTrackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = clamp01((clientX - rect.left) / rect.width);
+    const snapped = Math.round((-24 + ratio * 48) * 2) / 2;
+    if (snapped !== tweaks.gainDb) {
+      setTweaks((prev) => ({ ...prev, gainDb: snapped, preset: "custom" }));
+      if (wsConnected) {
+        wsRef.current?.sendText(
+          JSON.stringify({ type: "updateDesktopTweaks", gainDb: snapped })
+        );
+      }
+    }
   };
 
   // Touchpad pointer handlers
@@ -874,9 +1097,16 @@ export function App() {
     schedulePadTick();
   };
 
-  const isLive = active && !muted;
-  const isConnectedMuted = active && muted;
+  const isLive = active && !muted && wsConnected;
+  const isBroken = (active && !wsConnected) || Boolean(errorMsg);
+  const isConnectedMuted = active && muted && wsConnected;
   const wordmarkClass = isLive ? "is-live" : isConnectedMuted ? "is-connected" : "is-idle";
+
+  const activeInputIdx = Math.max(
+    0,
+    audioInputs.findIndex((d) => d.deviceId === selectedDeviceId)
+  );
+  const micMode: MicMode = classifyMicMode(audioInputs[activeInputIdx], activeInputIdx);
 
   const statusText = statusOverride
     ? statusOverride
@@ -893,12 +1123,16 @@ export function App() {
     : `Live · ${(inputRate / 1000).toFixed(1)}→48 kHz`;
 
   return (
-    <div id="pager" ref={pagerRef} class="pager">
-      <div
-        ref={pagerTrackRef}
-        class="pager-track"
-        data-page={String(currentPage)}
-      >
+    <div ref={vStageRef} class="v-stage">
+      <div ref={vStageTrackRef} class="v-stage-track" data-vpage={String(vPage)}>
+        {/* TOP FULL SCREEN: Horizontal Mic <-> Overlay Remote */}
+        <div class="v-screen">
+          <div id="pager" ref={pagerRef} class="pager">
+            <div
+              ref={pagerTrackRef}
+              class="pager-track"
+              data-page={String(currentPage)}
+            >
         {/* PAGE 0: POCKET MIC */}
         <div class="page">
           <div class="shell">
@@ -956,7 +1190,7 @@ export function App() {
                 <canvas ref={ringCanvasRef} id="ring" width={472} height={472} />
                 <button
                   type="button"
-                  class={`puck ${isLive ? "live" : ""} ${isConnectedMuted ? "muted" : ""}`}
+                  class={`puck ${isLive ? "live" : ""} ${isConnectedMuted ? "muted" : ""} ${isBroken ? "broken" : ""}`}
                   onClick={() => void handlePuckClick()}
                   onPointerDown={handlePuckPointerDown}
                   onPointerUp={handlePuckPointerUp}
@@ -964,13 +1198,20 @@ export function App() {
                   onPointerLeave={handlePuckPointerUp}
                   aria-label="Start or mute microphone"
                 >
-                  <svg class="puck-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="9" y="3" width="6" height="11" rx="3" />
-                    <path d="M5 11a7 7 0 0 0 14 0" />
-                    <line x1="12" y1="18" x2="12" y2="21" />
-                  </svg>
+                  {isBroken && (
+                    <span class="puck-broken-badge" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                        <line x1="2" y1="2" x2="22" y2="22" />
+                      </svg>
+                    </span>
+                  )}
+                  <MicModeSvg mode={micMode} className="puck-icon" />
                   <span class="puck-sub">
-                    {!target
+                    {isBroken
+                      ? "RECONNECTING"
+                      : !target
                       ? "SCAN QR"
                       : !active
                       ? "TAP TO START"
@@ -1009,18 +1250,10 @@ export function App() {
                   aria-label="Switch phone microphone capsule"
                   {...bindHoldTip("Switch phone microphone capsule (bottom, top, headset)")}
                 >
-                  <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="3" width="6" height="10" rx="3" />
-                    <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
-                    <path d="M12 17v3" />
-                    <path d="M9 20h6" />
-                  </svg>
+                  <MicModeSvg mode={micMode} className="pill-ico" />
                   <span>
                     {audioInputs.length > 1
-                      ? `Mic ${Math.max(
-                          1,
-                          audioInputs.findIndex((d) => d.deviceId === selectedDeviceId) + 1
-                        )}/${audioInputs.length}`
+                      ? `Mic ${activeInputIdx + 1}/${audioInputs.length}`
                       : "Mic"}
                   </span>
                 </button>
@@ -1215,7 +1448,11 @@ export function App() {
               >
                 <span class={`snap-tick top ${overlayPosition === "top-center" ? "snapped" : ""}`} aria-hidden="true" />
                 <span class={`snap-tick bottom ${overlayPosition !== "top-center" ? "snapped" : ""}`} aria-hidden="true" />
-                <div ref={miniPillRef} class="mini-pill" aria-hidden="true">
+                <div
+                  ref={miniPillRef}
+                  class={`mini-pill ${tweaks.orientation === "vertical" ? "vertical" : ""}`}
+                  aria-hidden="true"
+                >
                   <span class="mini-pill-dot" />
                   <span class="mini-pill-bar" />
                 </div>
@@ -1228,45 +1465,91 @@ export function App() {
 
             <footer class="dock-stage" aria-label="Overlay quick controls">
               <div class="dock dock-remote">
-                <div
-                  class={`dock-item ${!wsConnected ? "disabled" : ""} ${overlayPosition === "top-center" ? "on" : ""}`}
-                  {...bindHoldTip("Snap overlay to top")}
-                >
-                  <button
-                    type="button"
-                    class={`dock-btn ${overlayPosition === "top-center" ? "on" : ""}`}
-                    disabled={!wsConnected}
-                    aria-label="Snap overlay to top"
-                    onClick={guardTap(() => snapOverlay("top-center"))}
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                      <line x1="5" y1="5" x2="19" y2="5" />
-                      <path d="M12 19V9" />
-                      <path d="M8 13l4-4 4 4" />
-                    </svg>
-                  </button>
-                  <span class="dock-label">Top</span>
-                </div>
+                {tweaks.orientation === "vertical" ? (
+                  <>
+                    <div
+                      class={`dock-item ${!wsConnected ? "disabled" : ""} ${overlayPosition !== "right-center" ? "on" : ""}`}
+                      {...bindHoldTip("Snap overlay to left edge")}
+                    >
+                      <button
+                        type="button"
+                        class={`dock-btn ${overlayPosition !== "right-center" ? "on" : ""}`}
+                        disabled={!wsConnected}
+                        aria-label="Snap overlay to left edge"
+                        onClick={guardTap(() => snapOverlay("left-center"))}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                          <line x1="5" y1="5" x2="5" y2="19" />
+                          <path d="M19 12H9" />
+                          <path d="M13 8l-4 4 4 4" />
+                        </svg>
+                      </button>
+                      <span class="dock-label">Left</span>
+                    </div>
 
-                <div
-                  class={`dock-item ${!wsConnected ? "disabled" : ""} ${overlayPosition !== "top-center" ? "on" : ""}`}
-                  {...bindHoldTip("Snap overlay to bottom")}
-                >
-                  <button
-                    type="button"
-                    class={`dock-btn ${overlayPosition !== "top-center" ? "on" : ""}`}
-                    disabled={!wsConnected}
-                    aria-label="Snap overlay to bottom"
-                    onClick={guardTap(() => snapOverlay("bottom-center"))}
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                      <line x1="5" y1="19" x2="19" y2="19" />
-                      <path d="M12 5v10" />
-                      <path d="M8 11l4 4 4-4" />
-                    </svg>
-                  </button>
-                  <span class="dock-label">Bottom</span>
-                </div>
+                    <div
+                      class={`dock-item ${!wsConnected ? "disabled" : ""} ${overlayPosition === "right-center" ? "on" : ""}`}
+                      {...bindHoldTip("Snap overlay to right edge")}
+                    >
+                      <button
+                        type="button"
+                        class={`dock-btn ${overlayPosition === "right-center" ? "on" : ""}`}
+                        disabled={!wsConnected}
+                        aria-label="Snap overlay to right edge"
+                        onClick={guardTap(() => snapOverlay("right-center"))}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                          <line x1="19" y1="5" x2="19" y2="19" />
+                          <path d="M5 12h10" />
+                          <path d="M11 8l4 4-4 4" />
+                        </svg>
+                      </button>
+                      <span class="dock-label">Right</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div
+                      class={`dock-item ${!wsConnected ? "disabled" : ""} ${overlayPosition === "top-center" ? "on" : ""}`}
+                      {...bindHoldTip("Snap overlay to top")}
+                    >
+                      <button
+                        type="button"
+                        class={`dock-btn ${overlayPosition === "top-center" ? "on" : ""}`}
+                        disabled={!wsConnected}
+                        aria-label="Snap overlay to top"
+                        onClick={guardTap(() => snapOverlay("top-center"))}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                          <line x1="5" y1="5" x2="19" y2="5" />
+                          <path d="M12 19V9" />
+                          <path d="M8 13l4-4 4 4" />
+                        </svg>
+                      </button>
+                      <span class="dock-label">Top</span>
+                    </div>
+
+                    <div
+                      class={`dock-item ${!wsConnected ? "disabled" : ""} ${overlayPosition !== "top-center" ? "on" : ""}`}
+                      {...bindHoldTip("Snap overlay to bottom")}
+                    >
+                      <button
+                        type="button"
+                        class={`dock-btn ${overlayPosition !== "top-center" ? "on" : ""}`}
+                        disabled={!wsConnected}
+                        aria-label="Snap overlay to bottom"
+                        onClick={guardTap(() => snapOverlay("bottom-center"))}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                          <line x1="5" y1="19" x2="19" y2="19" />
+                          <path d="M12 5v10" />
+                          <path d="M8 11l4 4 4-4" />
+                        </svg>
+                      </button>
+                      <span class="dock-label">Bottom</span>
+                    </div>
+                  </>
+                )}
 
                 <div
                   class={`dock-item ${!wsConnected ? "disabled" : ""} ${overlayVisible ? "on" : ""}`}
@@ -1344,9 +1627,247 @@ export function App() {
         {holdTipText ?? ""}
       </div>
 
-      <div class="page-dots" aria-hidden="true">
-        <span class={`page-dot ${currentPage === 0 ? "active" : ""}`} />
-        <span class={`page-dot ${currentPage === 1 ? "active" : ""}`} />
+      <div class="tweaks-cue-wrap">
+        <div class="page-dots" aria-hidden="true">
+          <span class={`page-dot ${currentPage === 0 ? "active" : ""}`} />
+          <span class={`page-dot ${currentPage === 1 ? "active" : ""}`} />
+        </div>
+
+        <button
+          type="button"
+          class="tweaks-cue-btn"
+          onClick={() => goToVPage(1, true)}
+          aria-label="Open Desktop Tweaks"
+        >
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 15l-6-6-6 6" />
+          </svg>
+          <span>Tweaks</span>
+        </button>
+      </div>
+          </div>
+        </div>
+
+        {/* BOTTOM FULL SCREEN: Connected Desktop Tweaks Page */}
+        <div class="v-screen">
+          <div class="shell tweaks-page">
+            <header class="remote-header tweaks-header">
+              <button
+                type="button"
+                class="hdr-btn hdr-back"
+                onClick={() => goToVPage(0, true)}
+                aria-label={currentPage === 0 ? "Back to Mic" : "Back to Remote"}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 15l-6-6-6 6" />
+                </svg>
+                <span>{currentPage === 0 ? "Mic" : "Remote"}</span>
+              </button>
+              <span class="hdr-title">Desktop Tweaks</span>
+              <button
+                type="button"
+                class={`hdr-mute-btn ${isLive ? "live" : ""}`}
+                onClick={() => void handlePuckClick()}
+                aria-label="Toggle microphone mute"
+              >
+                <span class="hdr-mute-dot" />
+              </button>
+            </header>
+
+            <div ref={tweaksScrollRef} class={`sheet-scroll ${!wsConnected ? "disabled" : ""}`}>
+              <div class="sheet-group">
+                <div class="sheet-sec-label">Overlay</div>
+
+                <div class="sheet-row">
+                  <span>Orientation</span>
+                  <div class="sheet-seg">
+                    {(["horizontal", "vertical"] as const).map((ori) => (
+                      <button
+                        key={ori}
+                        type="button"
+                        disabled={!wsConnected}
+                        class={`sheet-seg-btn ${tweaks.orientation === ori ? "active" : ""}`}
+                        onClick={() => sendTweaksUpdate({ orientation: ori })}
+                      >
+                        {ori === "horizontal" ? "Horizontal" : "Vertical"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div class="sheet-row">
+                  <span>Compact waveform</span>
+                  <button
+                    type="button"
+                    disabled={!wsConnected}
+                    class={`sheet-switch ${tweaks.compact ? "on" : ""}`}
+                    aria-pressed={tweaks.compact}
+                    onClick={() => sendTweaksUpdate({ compact: !tweaks.compact })}
+                  />
+                </div>
+
+                <div class="sheet-row">
+                  <span>Auto-compact</span>
+                  <div class="sheet-seg">
+                    {[0, 5, 10, 30].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        disabled={!wsConnected}
+                        class={`sheet-seg-btn mono ${tweaks.autoCompactSec === sec ? "active" : ""}`}
+                        onClick={() => sendTweaksUpdate({ autoCompactSec: sec })}
+                      >
+                        {sec === 0 ? "Off" : `${sec}s`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div class="sheet-row">
+                  <span>Snap</span>
+                  {tweaks.orientation === "vertical" ? (
+                    <div class="sheet-seg">
+                      <button
+                        type="button"
+                        disabled={!wsConnected}
+                        class={`sheet-seg-btn ${overlayPosition !== "right-center" ? "active" : ""}`}
+                        onClick={() => snapOverlay("left-center")}
+                      >
+                        Left
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!wsConnected}
+                        class={`sheet-seg-btn ${overlayPosition === "right-center" ? "active" : ""}`}
+                        onClick={() => snapOverlay("right-center")}
+                      >
+                        Right
+                      </button>
+                    </div>
+                  ) : (
+                    <div class="sheet-seg">
+                      <button
+                        type="button"
+                        disabled={!wsConnected}
+                        class={`sheet-seg-btn ${overlayPosition === "top-center" ? "active" : ""}`}
+                        onClick={() => snapOverlay("top-center")}
+                      >
+                        Top
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!wsConnected}
+                        class={`sheet-seg-btn ${overlayPosition !== "top-center" ? "active" : ""}`}
+                        onClick={() => snapOverlay("bottom-center")}
+                      >
+                        Bottom
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div class="sheet-group">
+                <div class="sheet-sec-label">Audio DSP</div>
+
+                <div class="sheet-row">
+                  <span>Preset</span>
+                  <div class="sheet-seg">
+                    {(
+                      [
+                        ["natural", "Natural"],
+                        ["broadcast", "Broadcast"],
+                        ["noisy", "Noisy"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        disabled={!wsConnected}
+                        class={`sheet-seg-btn ${tweaks.preset === id ? "active" : ""}`}
+                        onClick={() => sendTweaksUpdate({ preset: id })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div
+                  ref={gainTrackRef}
+                  class="sheet-bar-slider"
+                  role="slider"
+                  aria-label="Input gain"
+                  aria-valuemin={-24}
+                  aria-valuemax={24}
+                  aria-valuenow={tweaks.gainDb}
+                  onPointerDown={(e) => {
+                    if (!wsConnected) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                    updateGainFromClientX(e.clientX);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!wsConnected || e.buttons === 0) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    updateGainFromClientX(e.clientX);
+                  }}
+                  onDblClick={() => {
+                    if (!wsConnected) return;
+                    sendTweaksUpdate({ gainDb: 0 });
+                  }}
+                >
+                  <div
+                    class="sheet-bar-fill"
+                    style={{ width: `${clamp01((tweaks.gainDb + 24) / 48) * 100}%` }}
+                  />
+                  <span class="sheet-bar-label">Input gain</span>
+                  <span class="sheet-bar-val mono">
+                    {tweaks.gainDb >= 0
+                      ? `+${tweaks.gainDb.toFixed(1)}`
+                      : tweaks.gainDb.toFixed(1)}{" "}
+                    dB
+                  </span>
+                </div>
+
+                <div class="sheet-row">
+                  <span>RNNoise</span>
+                  <button
+                    type="button"
+                    disabled={!wsConnected}
+                    class={`sheet-switch ${tweaks.denoiseEnabled ? "on" : ""}`}
+                    aria-pressed={tweaks.denoiseEnabled}
+                    onClick={() => sendTweaksUpdate({ denoiseEnabled: !tweaks.denoiseEnabled })}
+                  />
+                </div>
+
+                <div class="sheet-row">
+                  <span>Noise gate</span>
+                  <button
+                    type="button"
+                    disabled={!wsConnected}
+                    class={`sheet-switch ${tweaks.gateEnabled ? "on" : ""}`}
+                    aria-pressed={tweaks.gateEnabled}
+                    onClick={() => sendTweaksUpdate({ gateEnabled: !tweaks.gateEnabled })}
+                  />
+                </div>
+
+                <div class="sheet-row">
+                  <span>Headphone monitor</span>
+                  <button
+                    type="button"
+                    disabled={!wsConnected}
+                    class={`sheet-switch ${tweaks.monitorEnabled ? "on" : ""}`}
+                    aria-pressed={tweaks.monitorEnabled}
+                    onClick={() => sendTweaksUpdate({ monitorEnabled: !tweaks.monitorEnabled })}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       {scannerOpen && (

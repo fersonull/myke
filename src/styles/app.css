@@ -104,6 +104,74 @@ input:focus-visible {
   --popover-enter-y: -8px;
 }
 
+.overlay-root.orient-vertical {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  --popover-enter-y: 0px;
+}
+
+.overlay-root.orient-vertical.side-left {
+  flex-direction: row;
+  justify-content: flex-start;
+}
+
+.overlay-root.orient-vertical.side-right {
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+}
+
+/* Custom Anodized Tooltip (replaces all native title= attributes) */
+.tooltip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tooltip-wrap.tooltip-block {
+  display: flex;
+  width: 100%;
+}
+
+.custom-tooltip {
+  position: fixed;
+  z-index: 250;
+  pointer-events: none;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: #171a20;
+  border: 1px solid #303642;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  animation: tooltip-in 120ms var(--ease-out) both;
+}
+
+.custom-tooltip.origin-bottom {
+  transform: translate(-50%, -100%);
+  transform-origin: bottom center;
+}
+
+.custom-tooltip.origin-top {
+  transform: translate(-50%, 0%);
+  transform-origin: top center;
+}
+
+@keyframes tooltip-in {
+  from {
+    opacity: 0;
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
 /* Floating top-layer ActionToast (zero flex space, always above OverlayPopover & CustomSelect) */
 .toast-slot {
   position: fixed;
@@ -112,20 +180,45 @@ input:focus-visible {
   z-index: 200;
   display: flex;
   justify-content: center;
+  padding: 0 6px;
   pointer-events: none;
 }
 
 .toast-slot.toast-above {
   bottom: 72px;
+  top: auto;
   --toast-enter-y: 10px;
 }
 
 .toast-slot.toast-below {
   top: 72px;
+  bottom: auto;
   --toast-enter-y: -10px;
 }
 
+.toast-slot.toast-vertical {
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+  padding: 0;
+  z-index: 220;
+  --toast-enter-y: 0px;
+}
+
+.toast-slot.toast-vertical.side-right {
+  right: 74px;
+  left: 8px;
+  justify-content: flex-end;
+}
+
+.toast-slot.toast-vertical.side-left {
+  left: 74px;
+  right: 8px;
+  justify-content: flex-start;
+}
+
 .action-toast {
+  max-width: calc(100% - 8px);
   height: 28px;
   padding: 0 12px;
   border-radius: 999px;
@@ -143,6 +236,18 @@ input:focus-visible {
   opacity: 0;
   transform: translateY(var(--toast-enter-y, -10px)) scale(0.88);
   transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.toast-slot.toast-vertical .action-toast {
+  max-width: 100%;
+  padding: 0 10px;
+  font-size: 11px;
+  gap: 6px;
+}
+
+.toast-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .action-toast[data-open="true"] {
@@ -305,7 +410,7 @@ input:focus-visible {
   text-shadow: 0 0 8px rgba(48, 164, 108, 0.55);
 }
 
-/* Compact Floating Pill Bar (matched 372 x 56 inside 388px window) */
+/* Compact Floating Pill Bar (matched 372 x 56; smoothly morphs to 158px compact waveform or 56 x 344 vertical) */
 .pill-bar {
   width: 372px;
   height: 56px;
@@ -317,8 +422,128 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
+  transition: width 240ms var(--ease-out), height 240ms var(--ease-out),
+    padding 240ms var(--ease-out), gap 240ms var(--ease-out);
+}
+
+.pill-bar.compact {
+  width: 158px;
+  padding: 0 10px;
+  gap: 0;
+  cursor: pointer;
+}
+
+.pill-bar.compact .pill-left {
+  gap: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.pill-bar.vertical {
+  width: 56px;
+  height: 344px;
+  padding: 12px 0 10px;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pill-bar.vertical.compact {
+  width: 56px;
+  height: 158px;
+  padding: 10px 0;
+  gap: 0;
+}
+
+.pill-bar.vertical .pill-left {
+  flex-direction: column;
+  width: 100%;
+  height: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.drag-grip.collapsed {
+  width: 0;
+  height: 0;
+  max-width: 0;
+  max-height: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pill-bar.vertical .pill-actions {
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pill-bar.vertical .pill-tab-pair {
+  flex-direction: column;
+}
+
+.pill-bar.vertical .pill-tab-indicator.pos-1 {
+  transform: translateY(38px);
+}
+
+.pill-bar.vertical .mini-scope-well {
+  width: 30px;
+  height: 100%;
+  min-height: 52px;
+  padding: 6px 2px;
+}
+
+.pill-bar.vertical .mini-scope-canvas {
+  width: 26px;
+  height: 100%;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%);
+}
+
+.pill-brand {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-right: 2px;
+  max-width: 72px;
+  opacity: 1;
+  overflow: hidden;
+  transition: max-width 240ms var(--ease-out), opacity 180ms var(--ease-out),
+    padding 240ms var(--ease-out);
+}
+
+.pill-brand.collapsed {
+  max-width: 0;
+  opacity: 0;
+  padding: 0;
+  pointer-events: none;
+}
+
+.pill-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  max-width: 220px;
+  max-height: 220px;
+  opacity: 1;
+  overflow: hidden;
+  transition: max-width 240ms var(--ease-out), max-height 240ms var(--ease-out),
+    opacity 180ms var(--ease-out);
+}
+
+.pill-actions.collapsed {
+  max-width: 0;
+  max-height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mini-scope-well.is-muted {
+  border-color: rgba(229, 72, 77, 0.28);
 }
 
 .pill-left {

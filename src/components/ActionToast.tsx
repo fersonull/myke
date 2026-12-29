@@ -9,13 +9,15 @@ export interface ActionToastState {
 
 interface ActionToastProps {
   toast: ActionToastState | null;
-  placement: "above" | "below";
+  placement: "above" | "below" | "vertical";
+  verticalSide?: "left" | "right";
 }
 
-export function ActionToast({ toast, placement }: ActionToastProps) {
+export function ActionToast({ toast, placement, verticalSide }: ActionToastProps) {
+  const sideClass = placement === "vertical" ? ` side-${verticalSide ?? "left"}` : "";
   return (
     <div
-      class={`toast-slot toast-${placement}`}
+      class={`toast-slot toast-${placement}${sideClass}`}
       aria-live="polite"
       aria-atomic="true"
     >

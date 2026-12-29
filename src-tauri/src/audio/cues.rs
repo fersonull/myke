@@ -14,6 +14,7 @@ pub enum CueKind {
     Mute,
     Connected,
     Disconnected,
+    Tweak,
 }
 
 impl CueKind {
@@ -23,6 +24,7 @@ impl CueKind {
             "mute" => Some(Self::Mute),
             "connected" => Some(Self::Connected),
             "disconnected" => Some(Self::Disconnected),
+            "tweak" => Some(Self::Tweak),
             _ => None,
         }
     }
@@ -39,6 +41,38 @@ struct ToneNote {
 /// Synthesizes a crisp, zero-click mono studio chime at `sample_rate` Hz.
 pub fn synthesize_cue(kind: CueKind, sample_rate: u32) -> Vec<f32> {
     let sr = sample_rate.max(8_000) as f32;
+
+    if kind == CueKind::Tweak {
+        // Crisp, ultra-short tactile hardware detent/tick (~48 ms):
+        // single clean resonant tone sweeping gently 740 Hz -> 880 Hz at peak amp 0.20,
+        // 3 ms attack + fast exponential decay + 5 ms zero-taper.
+        let dur_s = 0.048_f32;
+        let total_samples = (dur_s * sr).ceil() as usize;
+        let mut buf = vec![0.0_f32; total_samples];
+        let attack_samples = (0.003 * sr).max(1.0);
+        let release_tail = (0.005 * sr).max(1.0);
+        let mut phase = 0.0_f32;
+
+        for (idx, slot) in buf.iter_mut().enumerate() {
+            let local = idx as f32;
+            let remaining = (total_samples - idx) as f32;
+            let frac = (local / (total_samples.max(1) as f32)).clamp(0.0, 1.0);
+            let freq = 740.0 + (880.0 - 740.0) * frac;
+
+            let attack = (local / attack_samples).min(1.0);
+            let decay = (-4.8 * frac).exp();
+            let end_fade = (remaining / release_tail).min(1.0);
+            let env = attack * decay * end_fade;
+
+            *slot = (phase.sin() * 0.20 * env).clamp(-0.42, 0.42);
+            phase += TAU * freq / sr;
+        }
+        if let Some(last) = buf.last_mut() {
+            *last = 0.0;
+        }
+        return buf;
+    }
+
     let notes: &[ToneNote] = match kind {
         CueKind::Unmute => &[
             ToneNote {
@@ -111,6 +145,7 @@ pub fn synthesize_cue(kind: CueKind, sample_rate: u32) -> Vec<f32> {
                 shimmer_ratio: 0.0,
             },
         ],
+        CueKind::Tweak => unreachable!("handled above"),
     };
 
     let total_ms = notes
@@ -324,11 +359,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cue_kind_parses_all_four_variants() {
+    fn cue_kind_parses_all_five_variants() {
         assert_eq!(CueKind::parse("unmute"), Some(CueKind::Unmute));
         assert_eq!(CueKind::parse("MUTE"), Some(CueKind::Mute));
         assert_eq!(CueKind::parse("connected"), Some(CueKind::Connected));
         assert_eq!(CueKind::parse("disconnected"), Some(CueKind::Disconnected));
+        assert_eq!(CueKind::parse("tweak"), Some(CueKind::Tweak));
+        assert_eq!(CueKind::parse("TWEAK"), Some(CueKind::Tweak));
         assert_eq!(CueKind::parse("unknown"), None);
     }
 
@@ -339,9 +376,19 @@ mod tests {
             CueKind::Mute,
             CueKind::Connected,
             CueKind::Disconnected,
+            CueKind::Tweak,
         ] {
             let samples = synthesize_cue(kind, 48_000);
             assert!(!samples.is_empty(), "{:?} must not be empty", kind);
+
+            if kind == CueKind::Tweak {
+                // ~48 ms at 48 kHz = 2304 samples
+                assert!(
+                    (2200..=2400).contains(&samples.len()),
+                    "Tweak cue should be ~48 ms (got {} samples)",
+                    samples.len()
+                );
+            }
 
             let peak = samples
                 .iter()

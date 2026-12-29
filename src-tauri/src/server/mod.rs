@@ -19,14 +19,64 @@ use rand::distributions::Alphanumeric;
 use rand::{thread_rng, Rng};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, watch};
 
 const PHONE_HTML: &str = include_str!("../../assets/phone.html");
 const APP_ICON_PNG: &[u8] = include_bytes!("../../icons/icon.png");
+const APP_ICON_SVG: &str = include_str!("../../../assets/icon.svg");
 pub const PWA_MANIFEST_JSON: &str = r##"{"name":"myke","short_name":"myke","start_url":"/","display":"standalone","background_color":"#121315","theme_color":"#121315","icons":[{"src":"/icon.png","sizes":"128x128","type":"image/png"}]}"##;
 pub const DEFAULT_PORT: u16 = 8443;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTweaksPatch {
+    #[serde(default)]
+    pub orientation: Option<String>,
+    #[serde(default)]
+    pub compact: Option<bool>,
+    #[serde(default)]
+    pub auto_compact_sec: Option<u32>,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub gain_db: Option<f32>,
+    #[serde(default)]
+    pub denoise_enabled: Option<bool>,
+    #[serde(default)]
+    pub gate_enabled: Option<bool>,
+    #[serde(default)]
+    pub monitor_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTweaksSnapshot {
+    pub orientation: String,
+    pub compact: bool,
+    pub auto_compact_sec: u32,
+    pub preset: String,
+    pub gain_db: f32,
+    pub denoise_enabled: bool,
+    pub gate_enabled: bool,
+    pub monitor_enabled: bool,
+}
+
+impl Default for DesktopTweaksSnapshot {
+    fn default() -> Self {
+        Self {
+            orientation: "horizontal".to_string(),
+            compact: false,
+            auto_compact_sec: 0,
+            preset: "natural".to_string(),
+            gain_db: 0.0,
+            denoise_enabled: true,
+            gate_enabled: true,
+            monitor_enabled: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum PhoneOverlayCommand {
@@ -34,6 +84,7 @@ pub enum PhoneOverlayCommand {
     MoveNormalized { x: f64, y: f64 },
     SetPosition(String),
     SetTab(String),
+    UpdateDesktopTweaks(DesktopTweaksPatch),
 }
 
 pub type OverlayCommandCallback = Arc<dyn Fn(PhoneOverlayCommand) + Send + Sync>;
@@ -50,6 +101,9 @@ pub struct ServerState {
     pub conn_watch_tx: watch::Sender<u64>,
     pub overlay_visible: Arc<AtomicBool>,
     pub overlay_position: Arc<RwLock<(String, f64, f64)>>,
+    pub compact: Arc<AtomicBool>,
+    pub auto_compact_sec: Arc<AtomicU32>,
+    pub desktop_tweaks: Arc<RwLock<DesktopTweaksSnapshot>>,
     overlay_cmd_cb: Option<OverlayCommandCallback>,
 }
 
@@ -80,6 +134,7 @@ enum ClientControlMsg {
     SetOverlayPosition { position: String },
     SetOverlayTab { tab: String },
     RtcOffer { sdp: String },
+    UpdateDesktopTweaks(DesktopTweaksPatch),
 }
 
 #[derive(Serialize)]
@@ -93,6 +148,7 @@ enum ServerControlMsg {
     SessionRevoked,
     SessionReplaced,
     RtcAnswer { sdp: String },
+    DesktopTweaks(DesktopTweaksSnapshot),
 }
 
 pub fn generate_token() -> String {
@@ -189,6 +245,9 @@ impl ServerState {
             conn_watch_tx,
             overlay_visible: Arc::new(AtomicBool::new(true)),
             overlay_position: Arc::new(RwLock::new(initial_position)),
+            compact: Arc::new(AtomicBool::new(false)),
+            auto_compact_sec: Arc::new(AtomicU32::new(0)),
+            desktop_tweaks: Arc::new(RwLock::new(DesktopTweaksSnapshot::default())),
             overlay_cmd_cb,
         }
     }
@@ -256,6 +315,18 @@ impl ServerState {
         pos.1 = x.clamp(0.0, 1.0);
         pos.2 = y.clamp(0.0, 1.0);
     }
+
+    pub fn set_desktop_tweaks_state(&self, snapshot: DesktopTweaksSnapshot, broadcast: bool) {
+        self.compact.store(snapshot.compact, Ordering::Relaxed);
+        self.auto_compact_sec
+            .store(snapshot.auto_compact_sec, Ordering::Relaxed);
+        *self.desktop_tweaks.write() = snapshot.clone();
+        if broadcast {
+            if let Ok(json) = serde_json::to_string(&ServerControlMsg::DesktopTweaks(snapshot)) {
+                let _ = self.control_tx.send(json);
+            }
+        }
+    }
 }
 
 pub async fn start_https_server(state: ServerState) -> Result<()> {
@@ -273,6 +344,7 @@ pub async fn start_https_server(state: ServerState) -> Result<()> {
         .route("/", get(serve_phone_page))
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/icon.png", get(serve_icon))
+        .route("/icon.svg", get(serve_icon_svg))
         .route("/ws", get(ws_handler))
         .with_state(state.clone());
 
@@ -299,6 +371,13 @@ async fn serve_icon() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "image/png")],
         APP_ICON_PNG,
+    )
+}
+
+async fn serve_icon_svg() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+        APP_ICON_SVG,
     )
 }
 
@@ -353,6 +432,10 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
         let (position, x, y) = state.overlay_position.read().clone();
         serde_json::to_string(&ServerControlMsg::OverlayPosition { position, x, y }).ok()
     };
+    let initial_tweaks_msg = {
+        let snap = state.desktop_tweaks.read().clone();
+        serde_json::to_string(&ServerControlMsg::DesktopTweaks(snap)).ok()
+    };
 
     let state_send = state.clone();
     let mut send_task = tokio::spawn(async move {
@@ -368,6 +451,11 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
         }
         if let Some(pos_json) = initial_pos_msg {
             if sender.send(Message::Text(pos_json.into())).await.is_err() {
+                return;
+            }
+        }
+        if let Some(tweaks_json) = initial_tweaks_msg {
+            if sender.send(Message::Text(tweaks_json.into())).await.is_err() {
                 return;
             }
         }
@@ -510,6 +598,11 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
                                     }
                                 }
                             }
+                            ClientControlMsg::UpdateDesktopTweaks(patch) => {
+                                if let Some(ref cb) = state_recv.overlay_cmd_cb {
+                                    cb(PhoneOverlayCommand::UpdateDesktopTweaks(patch));
+                                }
+                            }
                         }
                     }
                 }
@@ -582,6 +675,22 @@ mod tests {
             ClientControlMsg::SetOverlayPosition { position } if position == "top-center"
         ));
 
+        let snap_left: ClientControlMsg =
+            serde_json::from_str(r#"{"type":"setOverlayPosition","position":"left-center"}"#)
+                .expect("deserialize setOverlayPosition left-center");
+        assert!(matches!(
+            snap_left,
+            ClientControlMsg::SetOverlayPosition { position } if position == "left-center"
+        ));
+
+        let snap_right: ClientControlMsg =
+            serde_json::from_str(r#"{"type":"setOverlayPosition","position":"right-center"}"#)
+                .expect("deserialize setOverlayPosition right-center");
+        assert!(matches!(
+            snap_right,
+            ClientControlMsg::SetOverlayPosition { position } if position == "right-center"
+        ));
+
         let tab: ClientControlMsg =
             serde_json::from_str(r#"{"type":"setOverlayTab","tab":"settings"}"#)
                 .expect("deserialize setOverlayTab");
@@ -636,6 +745,47 @@ mod tests {
         })
         .expect("serialize rtcAnswer");
         assert_eq!(rtc_answer, r#"{"type":"rtcAnswer","sdp":"v=0\r\n"}"#);
+
+        let patch_in: ClientControlMsg = serde_json::from_str(
+            r#"{"type":"updateDesktopTweaks","orientation":"vertical","compact":true,"autoCompactSec":10,"preset":"broadcast","gainDb":4.0,"denoiseEnabled":true,"gateEnabled":false,"monitorEnabled":true}"#,
+        )
+        .expect("deserialize updateDesktopTweaks");
+        assert!(matches!(
+            patch_in,
+            ClientControlMsg::UpdateDesktopTweaks(ref p)
+                if p.orientation.as_deref() == Some("vertical")
+                    && p.compact == Some(true)
+                    && p.auto_compact_sec == Some(10)
+                    && p.preset.as_deref() == Some("broadcast")
+                    && p.gain_db == Some(4.0)
+                    && p.denoise_enabled == Some(true)
+                    && p.gate_enabled == Some(false)
+                    && p.monitor_enabled == Some(true)
+        ));
+
+        let tweaks_out = serde_json::to_string(&ServerControlMsg::DesktopTweaks(
+            DesktopTweaksSnapshot {
+                orientation: "vertical".to_string(),
+                compact: true,
+                auto_compact_sec: 10,
+                preset: "broadcast".to_string(),
+                gain_db: 4.0,
+                denoise_enabled: true,
+                gate_enabled: false,
+                monitor_enabled: true,
+            },
+        ))
+        .expect("serialize desktopTweaks");
+        let parsed: serde_json::Value = serde_json::from_str(&tweaks_out).unwrap();
+        assert_eq!(parsed["type"], "desktopTweaks");
+        assert_eq!(parsed["orientation"], "vertical");
+        assert_eq!(parsed["compact"], true);
+        assert_eq!(parsed["autoCompactSec"], 10);
+        assert_eq!(parsed["preset"], "broadcast");
+        assert_eq!(parsed["gainDb"], 4.0);
+        assert_eq!(parsed["denoiseEnabled"], true);
+        assert_eq!(parsed["gateEnabled"], false);
+        assert_eq!(parsed["monitorEnabled"], true);
     }
 
     #[test]

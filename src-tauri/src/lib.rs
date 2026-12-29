@@ -9,7 +9,7 @@ use asr::AsrManager;
 use audio::AudioEngine;
 use overlay::{OverlayConfig, OverlayManager, OverlayToggledPayload, StartupConfig};
 use serde::Serialize;
-use server::{start_https_server, ServerState};
+use server::{start_https_server, DesktopTweaksPatch, DesktopTweaksSnapshot, ServerState};
 use state::{AsrStatus, AudioDeviceInfo, DspSettings, PairingInfo, PhoneStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -22,6 +22,207 @@ use tauri_plugin_global_shortcut::ShortcutState;
 struct PhoneActionPayload {
     label: String,
     tone: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiPrefsPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compact: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_compact_sec: Option<u32>,
+}
+
+fn build_tweaks_snapshot(state: &AppState) -> DesktopTweaksSnapshot {
+    let overlay_cfg = state.overlay.get_config();
+    let dsp = state.audio.settings.read().clone();
+    DesktopTweaksSnapshot {
+        orientation: overlay_cfg.orientation,
+        compact: state.server.compact.load(Ordering::Relaxed),
+        auto_compact_sec: state.server.auto_compact_sec.load(Ordering::Relaxed),
+        preset: dsp.preset,
+        gain_db: dsp.gain_db,
+        denoise_enabled: dsp.denoise_enabled,
+        gate_enabled: dsp.gate_enabled,
+        monitor_enabled: dsp.monitor_enabled,
+    }
+}
+
+fn broadcast_current_tweaks(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        let snap = build_tweaks_snapshot(&state);
+        state.server.set_desktop_tweaks_state(snap, true);
+    }
+}
+
+fn apply_dsp_preset(dsp: &mut DspSettings, preset: &str) -> bool {
+    match preset {
+        "natural" => {
+            dsp.gain_db = 0.0;
+            dsp.hpf_hz = 80;
+            dsp.denoise_enabled = true;
+            dsp.denoise_mix = 0.6;
+            dsp.gate_enabled = true;
+            dsp.gate_threshold_db = -45.0;
+            dsp.eq_warmth_db = 0.0;
+            dsp.eq_clarity_db = 0.0;
+            dsp.eq_air_db = 0.0;
+            dsp.limiter_enabled = true;
+            dsp.preset = "natural".to_string();
+            true
+        }
+        "broadcast" => {
+            dsp.gain_db = 4.0;
+            dsp.hpf_hz = 80;
+            dsp.denoise_enabled = true;
+            dsp.denoise_mix = 0.85;
+            dsp.gate_enabled = true;
+            dsp.gate_threshold_db = -42.0;
+            dsp.eq_warmth_db = 3.0;
+            dsp.eq_clarity_db = 2.0;
+            dsp.eq_air_db = 1.5;
+            dsp.limiter_enabled = true;
+            dsp.preset = "broadcast".to_string();
+            true
+        }
+        "noisy" => {
+            dsp.gain_db = 2.0;
+            dsp.hpf_hz = 120;
+            dsp.denoise_enabled = true;
+            dsp.denoise_mix = 1.0;
+            dsp.gate_enabled = true;
+            dsp.gate_threshold_db = -34.0;
+            dsp.eq_warmth_db = 0.0;
+            dsp.eq_clarity_db = 1.5;
+            dsp.eq_air_db = 0.0;
+            dsp.limiter_enabled = true;
+            dsp.preset = "noisy".to_string();
+            true
+        }
+        _ => false,
+    }
+}
+
+fn handle_phone_desktop_tweaks(app: &AppHandle, patch: DesktopTweaksPatch) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+
+    let mut toast: Option<(String, &'static str)> = None;
+
+    // 1. DSP preset or individual DSP knobs
+    let has_dsp_change = patch.preset.is_some()
+        || patch.gain_db.is_some()
+        || patch.denoise_enabled.is_some()
+        || patch.gate_enabled.is_some()
+        || patch.monitor_enabled.is_some();
+    if has_dsp_change {
+        let mut dsp = state.audio.settings.read().clone();
+        if let Some(ref preset) = patch.preset {
+            let normalized = preset.trim();
+            if apply_dsp_preset(&mut dsp, normalized) {
+                let label = match normalized {
+                    "natural" => "Preset: Natural",
+                    "broadcast" => "Preset: Broadcast",
+                    "noisy" => "Preset: Noisy",
+                    _ => "Preset updated",
+                };
+                toast = Some((label.to_string(), "nominal"));
+            }
+        } else {
+            let mut custom_dsp_knob = false;
+            if let Some(gain) = patch.gain_db {
+                dsp.gain_db = gain.clamp(-24.0, 24.0);
+                custom_dsp_knob = true;
+                toast = Some((format!("Gain {:+.1} dB", dsp.gain_db), "neutral"));
+            }
+            if let Some(dn) = patch.denoise_enabled {
+                dsp.denoise_enabled = dn;
+                custom_dsp_knob = true;
+                toast = Some((
+                    if dn { "RNNoise on" } else { "RNNoise off" }.to_string(),
+                    if dn { "nominal" } else { "neutral" },
+                ));
+            }
+            if let Some(gate) = patch.gate_enabled {
+                dsp.gate_enabled = gate;
+                custom_dsp_knob = true;
+                toast = Some((
+                    if gate { "Noise gate on" } else { "Noise gate off" }.to_string(),
+                    if gate { "nominal" } else { "neutral" },
+                ));
+            }
+            if let Some(mon) = patch.monitor_enabled {
+                dsp.monitor_enabled = mon;
+                toast = Some((
+                    if mon { "Monitor on" } else { "Monitor off" }.to_string(),
+                    if mon { "nominal" } else { "neutral" },
+                ));
+            }
+            if custom_dsp_knob {
+                dsp.preset = "custom".to_string();
+            }
+        }
+        state.overlay.save_dsp(dsp.clone());
+        state.audio.update_settings(dsp.clone());
+        let _ = app.emit("dsp:updated", dsp);
+    }
+
+    // 2. Overlay orientation
+    if let Some(orient) = patch.orientation {
+        if let Ok(cfg) = state.overlay.set_orientation(app, orient) {
+            let (ax, ay) = overlay::anchor_normalized_coords(&cfg.position);
+            state
+                .server
+                .set_overlay_position_state(cfg.position.clone(), ax, ay);
+            let label = if cfg.orientation == "vertical" {
+                "Vertical overlay"
+            } else {
+                "Horizontal overlay"
+            };
+            toast = Some((label.to_string(), "nominal"));
+            let _ = app.emit("overlay:config", cfg);
+        }
+    }
+
+    // 3. Compact waveform & auto-compact timer
+    if patch.compact.is_some() || patch.auto_compact_sec.is_some() {
+        if let Some(c) = patch.compact {
+            state.server.compact.store(c, Ordering::Relaxed);
+            toast = Some((
+                if c { "Compact mode" } else { "Expanded mode" }.to_string(),
+                "nominal",
+            ));
+        }
+        if let Some(sec) = patch.auto_compact_sec {
+            state.server.auto_compact_sec.store(sec, Ordering::Relaxed);
+            let label = if sec == 0 {
+                "Auto-compact off".to_string()
+            } else {
+                format!("Auto-compact {}s", sec)
+            };
+            toast = Some((label, "nominal"));
+        }
+        let _ = app.emit(
+            "phone:ui-prefs",
+            UiPrefsPayload {
+                compact: patch.compact,
+                auto_compact_sec: patch.auto_compact_sec,
+            },
+        );
+    }
+
+    if let Some((label, tone)) = toast {
+        let _ = app.emit(
+            "phone:action",
+            PhoneActionPayload {
+                label,
+                tone: tone.to_string(),
+            },
+        );
+    }
+
+    broadcast_current_tweaks(app);
 }
 
 struct AppState {
@@ -59,11 +260,12 @@ fn get_dsp_settings(state: State<'_, AppState>) -> DspSettings {
 }
 
 #[tauri::command]
-fn set_dsp_settings(state: State<'_, AppState>, settings: DspSettings) {
+fn set_dsp_settings(state: State<'_, AppState>, app: AppHandle, settings: DspSettings) {
     let muted = settings.muted;
     state.overlay.save_dsp(settings.clone());
     state.audio.update_settings(settings);
     state.server.send_mute_to_phone(muted);
+    broadcast_current_tweaks(&app);
 }
 
 #[tauri::command]
@@ -152,6 +354,36 @@ fn set_overlay_position(
         .server
         .set_overlay_position_state(cfg.position.clone(), x, y);
     Ok(cfg)
+}
+
+#[tauri::command]
+fn set_overlay_orientation(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    orientation: String,
+) -> Result<OverlayConfig, String> {
+    let cfg = state.overlay.set_orientation(&app, orientation)?;
+    let (x, y) = overlay::anchor_normalized_coords(&cfg.position);
+    state
+        .server
+        .set_overlay_position_state(cfg.position.clone(), x, y);
+    broadcast_current_tweaks(&app);
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn sync_ui_prefs(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    compact: bool,
+    auto_compact_sec: u32,
+) {
+    state.server.compact.store(compact, Ordering::Relaxed);
+    state
+        .server
+        .auto_compact_sec
+        .store(auto_compact_sec, Ordering::Relaxed);
+    broadcast_current_tweaks(&app);
 }
 
 #[tauri::command]
@@ -406,10 +638,12 @@ pub fn run() {
                                     .set_overlay_position_state(cfg.position.clone(), ax, ay);
                                 let _ =
                                     handle_for_overlay.emit("overlay:position", cfg.position.clone());
-                                let label = if cfg.position == "top-center" {
-                                    "Moved to top"
-                                } else {
-                                    "Moved to bottom"
+                                let _ = handle_for_overlay.emit("overlay:config", cfg.clone());
+                                let label = match cfg.position.as_str() {
+                                    "top-center" => "Moved to top",
+                                    "left-center" => "Moved to left",
+                                    "right-center" => "Moved to right",
+                                    _ => "Moved to bottom",
                                 };
                                 let _ = handle_for_overlay.emit(
                                     "phone:action",
@@ -426,12 +660,28 @@ pub fn run() {
                             let _ = handle_for_overlay.emit("phone:set-tab", tab);
                         }
                     }
+                    server::PhoneOverlayCommand::UpdateDesktopTweaks(patch) => {
+                        handle_phone_desktop_tweaks(&handle_for_overlay, patch);
+                    }
                 });
             let server = ServerState::new(
                 audio.ingress.clone(),
                 (init_pos_str, init_x, init_y),
                 Some(pairing_token),
                 Some(overlay_cb),
+            );
+            server.set_desktop_tweaks_state(
+                DesktopTweaksSnapshot {
+                    orientation: persisted.orientation.clone(),
+                    compact: false,
+                    auto_compact_sec: 0,
+                    preset: persisted.dsp.preset.clone(),
+                    gain_db: persisted.dsp.gain_db,
+                    denoise_enabled: persisted.dsp.denoise_enabled,
+                    gate_enabled: persisted.dsp.gate_enabled,
+                    monitor_enabled: false,
+                },
+                false,
             );
 
             // Anchor overlay pill on primary monitor and register configured global hotkey
@@ -498,7 +748,9 @@ pub fn run() {
             set_hotkey,
             set_hotkey_mode,
             set_overlay_position,
+            set_overlay_orientation,
             set_overlay_expanded,
+            sync_ui_prefs,
             hide_overlay,
             get_startup_config,
             set_startup_config,

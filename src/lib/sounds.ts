@@ -2,9 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 
 const STORAGE_KEY = "myke.soundCues";
 
-export type UiCueKind = "unmute" | "mute" | "connected" | "disconnected";
+export type UiCueKind = "unmute" | "mute" | "connected" | "disconnected" | "tweak";
 
 let enabled = readStoredPreference();
+let lastTweakAt = 0;
 
 function readStoredPreference(): boolean {
   try {
@@ -53,4 +54,12 @@ export function playConnected(): void {
 
 export function playDisconnected(): void {
   triggerCue("disconnected");
+}
+
+export function playTweak(): void {
+  if (!isSoundCuesEnabled()) return;
+  const now = performance.now();
+  if (now - lastTweakAt < 120) return;
+  lastTweakAt = now;
+  triggerCue("tweak");
 }

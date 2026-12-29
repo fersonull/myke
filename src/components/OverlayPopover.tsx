@@ -7,12 +7,14 @@ import {
 } from "../lib/telemetryStore";
 import { BarSlider } from "./BarSlider";
 import { CustomSelect } from "./CustomSelect";
+import { Tooltip } from "./Tooltip";
 import type {
   AsrStatus,
   AudioDeviceInfo,
   DspSettings,
   HotkeyMode,
   OverlayConfig,
+  OverlayOrientation,
   OverlayPosition,
   PairingInfo,
   PhoneStatus,
@@ -52,6 +54,9 @@ interface OverlayPopoverProps {
   onSetRecordingHotkey: (recording: boolean) => void;
   onSetHotkey: (hotkey: string) => Promise<void>;
   onSetPosition: (position: OverlayPosition) => Promise<void>;
+  onSetOrientation: (orientation: OverlayOrientation) => Promise<void>;
+  autoCompactSec: number;
+  onSetAutoCompactSec: (sec: number) => void;
 }
 
 /** Isolated LED that re-renders ONLY when gateOpen flips boolean. */
@@ -283,6 +288,9 @@ export function OverlayPopover({
   onSetRecordingHotkey,
   onSetHotkey,
   onSetPosition,
+  onSetOrientation,
+  autoCompactSec,
+  onSetAutoCompactSec,
 }: OverlayPopoverProps) {
   const [urlCopied, setUrlCopied] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -416,18 +424,19 @@ export function OverlayPopover({
           </button>
         </div>
 
-        <button
-          class="icon-btn icon-btn-xs"
-          type="button"
-          onClick={onClose}
-          aria-label="Collapse panel"
-          title="Collapse (Esc)"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <line x1="6" y1="6" x2="18" y2="18" />
-            <line x1="18" y1="6" x2="6" y2="18" />
-          </svg>
-        </button>
+        <Tooltip text="Collapse (Esc)">
+          <button
+            class="icon-btn icon-btn-xs"
+            type="button"
+            onClick={onClose}
+            aria-label="Collapse panel"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="6" y1="6" x2="18" y2="18" />
+              <line x1="18" y1="6" x2="6" y2="18" />
+            </svg>
+          </button>
+        </Tooltip>
       </div>
 
       <div class="popover-scroll-wrap">
@@ -501,23 +510,24 @@ export function OverlayPopover({
                       <span>Token</span>
                     </button>
 
-                    <button
-                      class={`btn btn-action ${usbStatus?.kind === "ok" ? "copied" : ""}`}
-                      type="button"
-                      disabled={usbBusy}
-                      onClick={() => void handleUsbTunnel()}
-                      title="Forward desktop port over Android ADB USB"
-                    >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="10" cy="7" r="1.5" />
-                        <circle cx="4" cy="20" r="1.5" />
-                        <path d="M4.7 18.7 18.5 5" />
-                        <path d="M15 5h3.5v3.5" />
-                        <path d="M9.5 14l5.5 1.5L17.5 13" />
-                        <rect x="17" y="11" width="3" height="3" rx="0.6" />
-                      </svg>
-                      <span>{usbBusy ? "USB…" : "USB"}</span>
-                    </button>
+                    <Tooltip text="Forward port over Android USB" class="tooltip-block">
+                      <button
+                        class={`btn btn-action ${usbStatus?.kind === "ok" ? "copied" : ""}`}
+                        type="button"
+                        disabled={usbBusy}
+                        onClick={() => void handleUsbTunnel()}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="10" cy="7" r="1.5" />
+                          <circle cx="4" cy="20" r="1.5" />
+                          <path d="M4.7 18.7 18.5 5" />
+                          <path d="M15 5h3.5v3.5" />
+                          <path d="M9.5 14l5.5 1.5L17.5 13" />
+                          <rect x="17" y="11" width="3" height="3" rx="0.6" />
+                        </svg>
+                        <span>{usbBusy ? "USB…" : "USB"}</span>
+                      </button>
+                    </Tooltip>
                   </div>
                   {usbStatus && (
                     <div class={`usb-feedback ${usbStatus.kind}`}>{usbStatus.text}</div>
@@ -585,14 +595,15 @@ export function OverlayPopover({
                     onChange={onSelectDevice}
                     ariaLabel="Audio output target"
                   />
-                  <button
-                    class={`btn btn-sm btn-test ${testing ? "playing" : ""}`}
-                    type="button"
-                    onClick={handleTest}
-                    title="Play 440 Hz test tone"
-                  >
-                    {testing ? "Tone" : "Test"}
-                  </button>
+                  <Tooltip text="Play 440 Hz test tone">
+                    <button
+                      class={`btn btn-sm btn-test ${testing ? "playing" : ""}`}
+                      type="button"
+                      onClick={handleTest}
+                    >
+                      {testing ? "Tone" : "Test"}
+                    </button>
+                  </Tooltip>
                 </div>
 
                 <div class="control-row-inline">
@@ -828,26 +839,64 @@ export function OverlayPopover({
 
                 <div class="control-row-inline">
                   <span>Position</span>
-                  <div
-                    class="segmented seg-sliding"
-                    data-active={overlayConfig.position === "top-center" ? "1" : "0"}
-                  >
-                    <span class="seg-thumb" aria-hidden="true" />
-                    <button
-                      type="button"
-                      class={`seg-btn ${overlayConfig.position !== "top-center" ? "active" : ""}`}
-                      onClick={() => void onSetPosition("bottom-center")}
+                  {overlayConfig.orientation === "vertical" ? (
+                    <div
+                      class="segmented seg-sliding"
+                      data-active={
+                        overlayConfig.position === "right-center" ||
+                        overlayConfig.verticalSide === "right"
+                          ? "1"
+                          : "0"
+                      }
                     >
-                      Bottom
-                    </button>
-                    <button
-                      type="button"
-                      class={`seg-btn ${overlayConfig.position === "top-center" ? "active" : ""}`}
-                      onClick={() => void onSetPosition("top-center")}
+                      <span class="seg-thumb" aria-hidden="true" />
+                      <button
+                        type="button"
+                        class={`seg-btn ${
+                          overlayConfig.position !== "right-center" &&
+                          overlayConfig.verticalSide !== "right"
+                            ? "active"
+                            : ""
+                        }`}
+                        onClick={() => void onSetPosition("left-center")}
+                      >
+                        Left
+                      </button>
+                      <button
+                        type="button"
+                        class={`seg-btn ${
+                          overlayConfig.position === "right-center" ||
+                          overlayConfig.verticalSide === "right"
+                            ? "active"
+                            : ""
+                        }`}
+                        onClick={() => void onSetPosition("right-center")}
+                      >
+                        Right
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      class="segmented seg-sliding"
+                      data-active={overlayConfig.position === "top-center" ? "1" : "0"}
                     >
-                      Top
-                    </button>
-                  </div>
+                      <span class="seg-thumb" aria-hidden="true" />
+                      <button
+                        type="button"
+                        class={`seg-btn ${overlayConfig.position !== "top-center" ? "active" : ""}`}
+                        onClick={() => void onSetPosition("bottom-center")}
+                      >
+                        Bottom
+                      </button>
+                      <button
+                        type="button"
+                        class={`seg-btn ${overlayConfig.position === "top-center" ? "active" : ""}`}
+                        onClick={() => void onSetPosition("top-center")}
+                      >
+                        Top
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div class="control-row-inline">
@@ -866,6 +915,46 @@ export function OverlayPopover({
               <div class="well-group">
                 <div class="group-header">
                   <span class="section-label">System</span>
+                </div>
+
+                <div class="control-row-inline">
+                  <span>Orientation</span>
+                  <div
+                    class="segmented seg-sliding"
+                    data-active={overlayConfig.orientation === "vertical" ? "1" : "0"}
+                  >
+                    <span class="seg-thumb" aria-hidden="true" />
+                    <button
+                      type="button"
+                      class={`seg-btn ${overlayConfig.orientation !== "vertical" ? "active" : ""}`}
+                      onClick={() => void onSetOrientation("horizontal")}
+                    >
+                      Horizontal
+                    </button>
+                    <button
+                      type="button"
+                      class={`seg-btn ${overlayConfig.orientation === "vertical" ? "active" : ""}`}
+                      onClick={() => void onSetOrientation("vertical")}
+                    >
+                      Vertical
+                    </button>
+                  </div>
+                </div>
+
+                <div class="control-row-inline">
+                  <span>Auto-compact</span>
+                  <div class="segmented">
+                    {[0, 5, 10, 30].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        class={`seg-btn mono ${autoCompactSec === sec ? "active" : ""}`}
+                        onClick={() => onSetAutoCompactSec(sec)}
+                      >
+                        {sec === 0 ? "Off" : `${sec}s`}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div class="control-row-inline">

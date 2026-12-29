@@ -8,6 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="myke" />
   <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.png" />
   <title>myke — pocket mic</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -48,7 +49,7 @@
       padding: 0;
       height: 100%;
       height: 100dvh;
-      background: radial-gradient(ellipse 95% 58% at 50% 42%, #181b20 0%, #121418 58%, #0d0f12 100%);
+      background: #0d0f13;
       color: var(--ink-primary);
       font-family: var(--font-sans);
       font-feature-settings: "cv02", "cv03", "cv04", "cv11";
@@ -61,6 +62,39 @@
     button:focus-visible {
       outline: 2px solid var(--focus-ring);
       outline-offset: 2px;
+    }
+
+    /* Connected Vertical 2-Screen Viewport (Top: Mic/Remote, Bottom: Desktop Tweaks) */
+    .v-stage {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .v-stage-track {
+      width: 100%;
+      height: 200%;
+      display: flex;
+      flex-direction: column;
+      background:
+        radial-gradient(ellipse 90% 34% at 50% 78%, rgba(48, 164, 108, 0.085) 0%, rgba(28, 42, 56, 0.06) 44%, rgba(13, 15, 19, 0) 76%),
+        radial-gradient(ellipse 95% 30% at 50% 21%, rgba(255, 255, 255, 0.03) 0%, rgba(13, 15, 19, 0) 70%),
+        linear-gradient(180deg, #171a20 0%, #111318 28%, #0d0f13 50%, #10141b 66%, #141922 100%);
+      transform: translate3d(0, 0%, 0);
+      transition: transform 280ms var(--ease-out);
+      will-change: transform;
+    }
+
+    .v-stage-track.dragging { transition: none; }
+    .v-stage-track[data-vpage="1"] { transform: translate3d(0, -50%, 0); }
+
+    .v-screen {
+      width: 100%;
+      height: 50%;
+      flex-shrink: 0;
+      position: relative;
+      overflow: hidden;
     }
 
     /* Smooth 2-page horizontal slide container (keeps AudioWorklet & WS uninterrupted) */
@@ -88,18 +122,134 @@
       transform: translate3d(-50%, 0, 0);
     }
 
+    .tweaks-cue-wrap {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 12;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      padding: 18px 0 max(10px, env(safe-area-inset-bottom));
+      background: linear-gradient(
+        to top,
+        rgba(13, 15, 19, 0.78) 0%,
+        rgba(13, 15, 19, 0.36) 52%,
+        rgba(13, 15, 19, 0) 100%
+      );
+      pointer-events: none;
+    }
+
     /* Minimal morphing 2-dot page indicator */
     .page-dots {
-      position: fixed;
-      left: 50%;
-      bottom: max(9px, calc(env(safe-area-inset-bottom) * 0.45));
-      transform: translateX(-50%);
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      z-index: 10;
       pointer-events: none;
     }
+
+    .tweaks-cue-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 12px;
+      background: transparent;
+      border: none;
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+
+    .page,
+    .page-mic,
+    .page-remote,
+    .page-tweaks,
+    .tweaks-page {
+      background: transparent;
+      border-top: none;
+    }
+
+    .sheet-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 16px 0 max(28px, env(safe-area-inset-bottom));
+      display: flex; flex-direction: column; gap: 12px;
+    }
+
+    .sheet-scroll.disabled { opacity: 0.45; }
+
+    .sheet-group {
+      background: rgba(11, 12, 14, 0.46);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 12px 14px;
+      display: flex; flex-direction: column; gap: 11px;
+    }
+
+    .sheet-sec-label {
+      font-size: 10px; font-weight: 600; letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--ink-tertiary);
+    }
+
+    .sheet-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; font-size: 13px; color: var(--ink-primary);
+    }
+
+    .sheet-seg {
+      display: inline-flex; padding: 2px; border-radius: 999px;
+      background: var(--bg-screen); border: 1px solid var(--border-hairline);
+    }
+
+    .sheet-seg-btn {
+      border: 1px solid transparent; border-radius: 999px;
+      background: transparent; color: var(--ink-secondary);
+      font-family: inherit; font-size: 11px; font-weight: 500;
+      padding: 4px 10px; cursor: pointer;
+    }
+
+    .sheet-seg-btn.active {
+      background: #272c36; border-color: var(--border-strong); color: var(--ink-primary);
+    }
+
+    .sheet-switch {
+      position: relative; width: 38px; height: 21px; border-radius: 999px;
+      background: var(--bg-screen); border: 1px solid var(--border-hairline);
+      cursor: pointer; flex-shrink: 0;
+    }
+
+    .sheet-switch::after {
+      content: ""; position: absolute; top: 2px; left: 2px;
+      width: 15px; height: 15px; border-radius: 50%; background: var(--ink-secondary);
+      transition: transform 160ms var(--ease-out), background-color 140ms var(--ease-out);
+    }
+
+    .sheet-switch.on { background: var(--signal-nominal-dim); border-color: var(--signal-nominal-border); }
+    .sheet-switch.on::after { transform: translateX(17px); background: var(--signal-nominal); }
+
+    .sheet-bar-slider {
+      position: relative; width: 100%; height: 36px; border-radius: 11px;
+      background: #0b0d10; border: 1px solid #242830; overflow: hidden;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 12px; touch-action: none;
+    }
+
+    .sheet-bar-fill {
+      position: absolute; top: 0; left: 0; bottom: 0;
+      background: rgba(48, 164, 108, 0.22);
+      border-right: 1px solid rgba(48, 164, 108, 0.45);
+      pointer-events: none;
+    }
+
+    .sheet-bar-label, .sheet-bar-val { position: relative; z-index: 1; font-size: 12px; font-weight: 500; pointer-events: none; }
+    .sheet-bar-val { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-secondary); }
 
     .page-dot {
       width: 5px;
@@ -367,10 +517,37 @@
       gap: 7px;
       cursor: pointer;
       outline: none;
-      transition: transform 140ms var(--ease-out), border-color 160ms var(--ease-out),
-        background-color 160ms var(--ease-out), color 160ms var(--ease-out),
-        box-shadow 160ms var(--ease-out);
+      transition: transform 320ms var(--ease-out), border-color 320ms var(--ease-out),
+        background-color 320ms var(--ease-out), color 320ms var(--ease-out),
+        box-shadow 320ms var(--ease-out);
       will-change: transform;
+    }
+
+    .puck.broken {
+      background: linear-gradient(180deg, #211915 0%, #171210 100%);
+      border: 1.5px dashed rgba(229, 160, 13, 0.72);
+      box-shadow:
+        inset 0 1px 0 rgba(229, 160, 13, 0.2),
+        0 0 0 6px var(--bg-screen),
+        0 0 0 7.5px rgba(229, 72, 77, 0.35),
+        0 12px 30px rgba(0, 0, 0, 0.54);
+      animation: puck-fracture 1.9s ease-in-out infinite;
+    }
+
+    .puck.broken .puck-icon,
+    .puck.broken .puck-sub { color: #e5a00d; }
+
+    .puck-broken-badge {
+      position: absolute; top: 18px; right: 22px; color: #e5484d;
+      display: none;
+    }
+    .puck.broken .puck-broken-badge { display: inline-flex; }
+
+    @keyframes puck-fracture {
+      0%, 100% { transform: translateX(0); }
+      12% { transform: translateX(-2px); }
+      24% { transform: translateX(2px); }
+      36% { transform: translateX(0); }
     }
 
     .puck:active {
@@ -498,17 +675,12 @@
       color: var(--signal-nominal);
     }
 
-    /* Smooth bottom page fade gradient into horizontal icon dock */
+    /* Smooth bottom page fade gradient into horizontal icon dock (lifted higher above swipe-up cue) */
     .dock-stage {
       position: relative;
       margin: 0 -20px;
-      padding: 24px 20px max(24px, env(safe-area-inset-bottom));
-      background: linear-gradient(
-        to bottom,
-        rgba(13, 15, 18, 0) 0%,
-        rgba(12, 14, 17, 0.72) 48%,
-        rgba(10, 12, 15, 0.96) 100%
-      );
+      padding: 20px 20px max(56px, calc(env(safe-area-inset-bottom) + 46px));
+      background: transparent;
       flex-shrink: 0;
       z-index: 2;
     }
@@ -568,25 +740,29 @@
       height: 48px;
     }
 
-    /* Hold-to-describe floating tooltip pill above bottom dock */
+    /* Hold-to-describe floating tooltip pill above raised bottom dock */
     .hold-tip {
       position: fixed;
       left: 50%;
-      bottom: calc(116px + env(safe-area-inset-bottom));
+      bottom: max(152px, calc(env(safe-area-inset-bottom) + 144px));
       transform: translateX(-50%) translateY(6px) scale(0.95);
       opacity: 0;
       pointer-events: none;
       z-index: 30;
-      padding: 7px 14px;
+      max-width: calc(100vw - 32px);
+      padding: 8px 15px;
       border-radius: 999px;
-      background: #1a1d23;
-      border: 1px solid #323742;
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-      color: var(--ink-primary);
-      font-size: 12px;
+      background: rgba(24, 27, 34, 0.96);
+      border: 1px solid #2d333f;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      color: #eceef2;
+      font-size: 12.5px;
       font-weight: 500;
+      line-height: 1.35;
       letter-spacing: -0.01em;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
     }
 
@@ -717,7 +893,20 @@
       gap: 4px;
       pointer-events: none;
       will-change: transform;
-      transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+      transition: width 180ms var(--ease-out), height 180ms var(--ease-out),
+        border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+    }
+
+    .mini-pill.vertical {
+      width: 16px;
+      height: 62px;
+      flex-direction: column;
+      padding: 5px 0;
+    }
+
+    .mini-pill.vertical .mini-pill-bar {
+      width: 3px;
+      height: auto;
     }
 
     .mini-pill.dragging {
@@ -757,8 +946,12 @@
   </style>
 </head>
 <body>
-  <div id="pager" class="pager">
-    <div id="pagerTrack" class="pager-track" data-page="0">
+  <div id="vStage" class="v-stage">
+    <div id="vStageTrack" class="v-stage-track" data-vpage="0">
+      <!-- TOP FULL SCREEN: Mic <-> Overlay Remote -->
+      <div class="v-screen">
+        <div id="pager" class="pager">
+          <div id="pagerTrack" class="pager-track" data-page="0">
       <!-- PAGE 0: POCKET MIC -->
       <div class="page">
         <div class="shell">
@@ -787,11 +980,20 @@
             <div class="puck-stage">
               <canvas id="ring" width="472" height="472"></canvas>
               <button id="puck" class="puck" type="button" aria-label="Start or mute microphone">
-                <svg class="puck-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="9" y="3" width="6" height="11" rx="3" />
-                  <path d="M5 11a7 7 0 0 0 14 0" />
-                  <line x1="12" y1="18" x2="12" y2="21" />
-                </svg>
+                <span class="puck-broken-badge" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                    <line x1="2" y1="2" x2="22" y2="22" />
+                  </svg>
+                </span>
+                <span id="puckIconWrap">
+                  <svg class="puck-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="3" width="6" height="11" rx="3" />
+                    <path d="M5 11a7 7 0 0 0 14 0" />
+                    <line x1="12" y1="18" x2="12" y2="21" />
+                  </svg>
+                </span>
                 <span id="puckLabel" class="puck-sub">TAP TO START</span>
               </button>
             </div>
@@ -808,12 +1010,14 @@
                 <span>PTT</span>
               </button>
               <button id="micCycleBtn" class="mini-mode-pill" type="button" aria-label="Switch phone microphone capsule" data-tip="Switch phone microphone capsule (bottom, top, headset)">
-                <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="9" y="3" width="6" height="10" rx="3" />
-                  <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
-                  <path d="M12 17v3" />
-                  <path d="M9 20h6" />
-                </svg>
+                <span id="micBtnIconWrap" style="display:inline-flex">
+                  <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="3" width="6" height="10" rx="3" />
+                    <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
+                    <path d="M12 17v3" />
+                    <path d="M9 20h6" />
+                  </svg>
+                </span>
                 <span id="micCycleLabel">Mic</span>
               </button>
             </div>
@@ -977,9 +1181,98 @@
       </div>
     </div>
     <div id="holdTip" class="hold-tip" role="tooltip" aria-live="polite"></div>
-    <div class="page-dots" aria-hidden="true">
-      <span id="dotPage0" class="page-dot active"></span>
-      <span id="dotPage1" class="page-dot"></span>
+    <div class="tweaks-cue-wrap">
+      <div class="page-dots" aria-hidden="true">
+        <span id="dotPage0" class="page-dot active"></span>
+        <span id="dotPage1" class="page-dot"></span>
+      </div>
+      <button id="tweaksCueBtn" type="button" class="tweaks-cue-btn" aria-label="Open Desktop Tweaks">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 15l-6-6-6 6" />
+        </svg>
+        <span>Tweaks</span>
+      </button>
+    </div>
+        </div>
+      </div>
+
+      <!-- BOTTOM FULL SCREEN: Connected Desktop Tweaks Page -->
+      <div class="v-screen">
+        <div class="shell tweaks-page">
+          <header class="remote-header tweaks-header">
+            <button id="backFromTweaksBtn" class="hdr-btn hdr-back" type="button" aria-label="Back to Mic">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 15l-6-6-6 6" />
+              </svg>
+              <span id="backFromTweaksLabel">Mic</span>
+            </button>
+            <span class="hdr-title">Desktop Tweaks</span>
+            <button id="tweaksMuteBtn" class="hdr-mute-btn" type="button" aria-label="Toggle microphone mute">
+              <span class="hdr-mute-dot"></span>
+            </button>
+          </header>
+          <div id="sheetScroll" class="sheet-scroll disabled">
+            <div class="sheet-group">
+              <div class="sheet-sec-label">Overlay</div>
+              <div class="sheet-row">
+                <span>Orientation</span>
+                <div class="sheet-seg">
+                  <button id="twOriH" type="button" class="sheet-seg-btn active">Horizontal</button>
+                  <button id="twOriV" type="button" class="sheet-seg-btn">Vertical</button>
+                </div>
+              </div>
+              <div class="sheet-row">
+                <span>Compact waveform</span>
+                <button id="twCompact" type="button" class="sheet-switch"></button>
+              </div>
+              <div class="sheet-row">
+                <span>Auto-compact</span>
+                <div class="sheet-seg">
+                  <button data-ac="0" type="button" class="sheet-seg-btn active">Off</button>
+                  <button data-ac="5" type="button" class="sheet-seg-btn">5s</button>
+                  <button data-ac="10" type="button" class="sheet-seg-btn">10s</button>
+                  <button data-ac="30" type="button" class="sheet-seg-btn">30s</button>
+                </div>
+              </div>
+              <div class="sheet-row">
+                <span>Snap</span>
+                <div class="sheet-seg">
+                  <button id="twSnapTop" type="button" class="sheet-seg-btn">Top</button>
+                  <button id="twSnapBot" type="button" class="sheet-seg-btn active">Bottom</button>
+                </div>
+              </div>
+            </div>
+            <div class="sheet-group">
+              <div class="sheet-sec-label">Audio DSP</div>
+              <div class="sheet-row">
+                <span>Preset</span>
+                <div class="sheet-seg">
+                  <button data-preset="natural" type="button" class="sheet-seg-btn active">Natural</button>
+                  <button data-preset="broadcast" type="button" class="sheet-seg-btn">Broadcast</button>
+                  <button data-preset="noisy" type="button" class="sheet-seg-btn">Noisy</button>
+                </div>
+              </div>
+              <div id="twGainSlider" class="sheet-bar-slider" role="slider" aria-label="Input gain">
+                <div id="twGainFill" class="sheet-bar-fill" style="width:50%"></div>
+                <span class="sheet-bar-label">Input gain</span>
+                <span id="twGainVal" class="sheet-bar-val">+0.0 dB</span>
+              </div>
+              <div class="sheet-row">
+                <span>RNNoise</span>
+                <button id="twDenoise" type="button" class="sheet-switch on"></button>
+              </div>
+              <div class="sheet-row">
+                <span>Noise gate</span>
+                <button id="twGate" type="button" class="sheet-switch on"></button>
+              </div>
+              <div class="sheet-row">
+                <span>Headphone monitor</span>
+                <button id="twMonitor" type="button" class="sheet-switch"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1005,7 +1298,9 @@
       const remoteMuteBtn = document.getElementById("remoteMuteBtn");
 
       const puck = document.getElementById("puck");
+      const puckIconWrap = document.getElementById("puckIconWrap");
       const puckLabel = document.getElementById("puckLabel");
+      const micBtnIconWrap = document.getElementById("micBtnIconWrap");
       const statusEl = document.getElementById("status");
       const brandWordmark = document.getElementById("brandWordmark");
       const rttEl = document.getElementById("rtt");
@@ -1090,13 +1385,15 @@
       function paintMiniPill() {
         const rect = touchpad.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return;
-        const pillW = 62;
-        const pillH = 16;
+        const isVert = dtState.orientation === "vertical";
+        const pillW = isVert ? 16 : 62;
+        const pillH = isVert ? 62 : 16;
         const pad = 10;
         const usableW = Math.max(1, rect.width - pillW - pad * 2);
         const usableH = Math.max(1, rect.height - pillH - pad * 2);
         const px = pad + padX * usableW;
         const py = pad + padY * usableH;
+        miniPill.classList.toggle("vertical", isVert);
         miniPill.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
         padCoords.textContent = `${Math.round(padX * 100)}% · ${Math.round(padY * 100)}%`;
       }
@@ -1214,24 +1511,64 @@
         touchpadHint.textContent = wsConnected
           ? "Drag to glide overlay · Hold buttons for info"
           : "Connect mic to position overlay";
+        renderDesktopTweaksUI();
       }
 
+      function friendlyError(raw) {
+        const s = String(raw || "").toLowerCase();
+        if (!s) return "";
+        if (s.includes("revoked") || s.includes("expired") || s.includes("401") || s.includes("403")) return "Session expired — scan QR again";
+        if (s.includes("notallowed") || s.includes("permission") || s.includes("denied")) return "Allow microphone in settings";
+        if (s.includes("notfound") || s.includes("no device")) return "No microphone found";
+        if (s.includes("connect") || s.includes("timeout") || s.includes("refused") || s.includes("network")) return "Can't reach laptop — check Wi-Fi";
+        return "Connection lost — reconnecting";
+      }
+
+      const MIC_MODE_SVGS = {
+        phone: (cls) => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0" /><line x1="12" y1="18" x2="12" y2="21" /></svg>`,
+        headset: (cls) => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13v-1a8 8 0 0 1 16 0v1" /><rect x="3" y="12" width="4" height="6" rx="1.8" /><rect x="17" y="12" width="4" height="6" rx="1.8" /><path d="M19 18v1a2 2 0 0 1-2 2h-4" /></svg>`,
+        studio: (cls) => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="2.5" width="7" height="11" rx="3.5" /><line x1="9" y1="6.5" x2="15" y2="6.5" /><line x1="9" y1="9.5" x2="15" y2="9.5" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0" /><line x1="12" y1="17.5" x2="12" y2="21" /><line x1="8.5" y1="21" x2="15.5" y2="21" /></svg>`,
+      };
+
+      function classifyMicMode(device, index) {
+        const lbl = (device && device.label ? device.label : "").toLowerCase();
+        if (/headset|bluetooth|\bbt\b|buds|airpods|earpiece|wired|handsfree/.test(lbl)) return "headset";
+        if (/usb|condenser|external|podcast|rode|shure|blue/.test(lbl)) return "studio";
+        if (index === 2) return "headset";
+        return "phone";
+      }
+
+      function updateMicModeIcons() {
+        const idx = Math.max(0, audioInputs.findIndex((d) => d.deviceId === selectedDeviceId));
+        const mode = classifyMicMode(audioInputs[idx], idx);
+        if (puckIconWrap) puckIconWrap.innerHTML = MIC_MODE_SVGS[mode]("puck-icon");
+        if (micBtnIconWrap) micBtnIconWrap.innerHTML = MIC_MODE_SVGS[mode]("pill-ico");
+      }
+
+      let hasError = false;
       function showErr(msg) {
-        if (!msg) { errEl.style.display = "none"; return; }
-        errEl.textContent = msg;
+        if (!msg) { hasError = false; errEl.style.display = "none"; updateUI(); return; }
+        hasError = true;
+        errEl.textContent = friendlyError(msg);
         errEl.style.display = "block";
+        updateUI();
       }
 
       function updateUI() {
-        const isLive = active && !muted;
-        const isConnectedMuted = active && muted;
+        const isBroken = (active && !wsConnected) || hasError;
+        const isLive = active && !muted && wsConnected;
+        const isConnectedMuted = active && muted && wsConnected;
         puck.classList.toggle("live", isLive);
         puck.classList.toggle("muted", isConnectedMuted);
+        puck.classList.toggle("broken", isBroken);
         remoteMuteBtn.classList.toggle("live", isLive);
+        tweaksMuteBtn.classList.toggle("live", isLive);
         brandWordmark.classList.toggle("is-live", isLive);
         brandWordmark.classList.toggle("is-connected", isConnectedMuted);
         brandWordmark.classList.toggle("is-idle", !active);
-        if (!active) {
+        if (isBroken) {
+          puckLabel.textContent = "RECONNECTING";
+        } else if (!active) {
           puckLabel.textContent = "TAP TO START";
           statusEl.textContent = "Tap to start";
         } else if (muted) {
@@ -1256,7 +1593,153 @@
         }
       }
 
-      // Page navigation + interactive 1:1 finger-swipe switching
+      const vStage = document.getElementById("vStage");
+      const vStageTrack = document.getElementById("vStageTrack");
+      const sheetScroll = document.getElementById("sheetScroll");
+      const tweaksCueBtn = document.getElementById("tweaksCueBtn");
+      const backFromTweaksBtn = document.getElementById("backFromTweaksBtn");
+      const backFromTweaksLabel = document.getElementById("backFromTweaksLabel");
+      const tweaksMuteBtn = document.getElementById("tweaksMuteBtn");
+      const twOriH = document.getElementById("twOriH");
+      const twOriV = document.getElementById("twOriV");
+      const twCompact = document.getElementById("twCompact");
+      const twSnapTop = document.getElementById("twSnapTop");
+      const twSnapBot = document.getElementById("twSnapBot");
+      const twGainSlider = document.getElementById("twGainSlider");
+      const twGainFill = document.getElementById("twGainFill");
+      const twGainVal = document.getElementById("twGainVal");
+      const twDenoise = document.getElementById("twDenoise");
+      const twGate = document.getElementById("twGate");
+      const twMonitor = document.getElementById("twMonitor");
+
+      let vPage = 0;
+      const dtState = {
+        orientation: "horizontal",
+        compact: false,
+        autoCompactSec: 0,
+        preset: "natural",
+        gainDb: 0,
+        denoiseEnabled: true,
+        gateEnabled: true,
+        monitorEnabled: false,
+      };
+
+      function setVPage(nextV, withHaptic = false) {
+        const changed = nextV !== vPage;
+        vPage = nextV;
+        vStageTrack.classList.remove("dragging");
+        vStageTrack.style.transform = "";
+        vStageTrack.setAttribute("data-vpage", String(vPage));
+        if (changed && withHaptic) haptic(8);
+      }
+
+      const SNAP_ICONS = {
+        top: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="5" x2="19" y2="5" /><path d="M12 19V9" /><path d="M8 13l4-4 4 4" /></svg>',
+        bottom: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="19" x2="19" y2="19" /><path d="M12 5v10" /><path d="M8 11l4 4 4-4" /></svg>',
+        left: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="5" x2="5" y2="19" /><path d="M19 12H9" /><path d="M13 8l-4 4 4 4" /></svg>',
+        right: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="19" y2="19" /><path d="M5 12h10" /><path d="M11 8l4 4-4 4" /></svg>',
+      };
+
+      function renderDesktopTweaksUI() {
+        sheetScroll.classList.toggle("disabled", !wsConnected);
+        const isVert = dtState.orientation === "vertical";
+        twOriH.classList.toggle("active", !isVert);
+        twOriV.classList.toggle("active", isVert);
+        twCompact.classList.toggle("on", dtState.compact);
+
+        // Orientation-aware Snap buttons (Top | Bottom vs Left | Right)
+        twSnapTop.textContent = isVert ? "Left" : "Top";
+        twSnapBot.textContent = isVert ? "Right" : "Bottom";
+        const firstActive = isVert
+          ? overlayPosition !== "right-center"
+          : overlayPosition === "top-center";
+        twSnapTop.classList.toggle("active", firstActive);
+        twSnapBot.classList.toggle("active", !firstActive);
+
+        btnSnapTop.innerHTML = isVert ? SNAP_ICONS.left : SNAP_ICONS.top;
+        btnSnapBottom.innerHTML = isVert ? SNAP_ICONS.right : SNAP_ICONS.bottom;
+        const lblA = itemSnapTop.querySelector(".dock-label");
+        const lblB = itemSnapBottom.querySelector(".dock-label");
+        if (lblA) lblA.textContent = isVert ? "Left" : "Top";
+        if (lblB) lblB.textContent = isVert ? "Right" : "Bottom";
+        itemSnapTop.setAttribute("data-tip", isVert ? "Snap overlay to left edge" : "Snap overlay to top");
+        itemSnapBottom.setAttribute("data-tip", isVert ? "Snap overlay to right edge" : "Snap overlay to bottom");
+        btnSnapTop.classList.toggle("on", firstActive);
+        itemSnapTop.classList.toggle("on", firstActive);
+        btnSnapBottom.classList.toggle("on", !firstActive);
+        itemSnapBottom.classList.toggle("on", !firstActive);
+
+        document.querySelectorAll("[data-ac]").forEach((b) => {
+          b.classList.toggle("active", Number(b.getAttribute("data-ac")) === dtState.autoCompactSec);
+        });
+        document.querySelectorAll("[data-preset]").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-preset") === dtState.preset);
+        });
+        const pct = clamp01((dtState.gainDb + 24) / 48) * 100;
+        twGainFill.style.width = `${pct}%`;
+        twGainVal.textContent = `${dtState.gainDb >= 0 ? "+" : ""}${dtState.gainDb.toFixed(1)} dB`;
+        twDenoise.classList.toggle("on", dtState.denoiseEnabled);
+        twGate.classList.toggle("on", dtState.gateEnabled);
+        twMonitor.classList.toggle("on", dtState.monitorEnabled);
+        paintMiniPill();
+      }
+
+      function sendDesktopTweaks(patch) {
+        Object.assign(dtState, patch);
+        renderDesktopTweaksUI();
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        haptic(8);
+        ws.send(JSON.stringify({ type: "updateDesktopTweaks", ...patch }));
+      }
+
+      tweaksCueBtn.addEventListener("click", () => setVPage(1, true));
+      backFromTweaksBtn.addEventListener("click", () => setVPage(0, true));
+      tweaksMuteBtn.addEventListener("click", toggleMicOrStart);
+      twOriH.addEventListener("click", () => sendDesktopTweaks({ orientation: "horizontal" }));
+      twOriV.addEventListener("click", () => sendDesktopTweaks({ orientation: "vertical" }));
+      twCompact.addEventListener("click", () => sendDesktopTweaks({ compact: !dtState.compact }));
+      twSnapTop.addEventListener("click", () => snapOverlay(dtState.orientation === "vertical" ? "left-center" : "top-center"));
+      twSnapBot.addEventListener("click", () => snapOverlay(dtState.orientation === "vertical" ? "right-center" : "bottom-center"));
+      document.querySelectorAll("[data-ac]").forEach((b) => {
+        b.addEventListener("click", () => sendDesktopTweaks({ autoCompactSec: Number(b.getAttribute("data-ac")) }));
+      });
+      document.querySelectorAll("[data-preset]").forEach((b) => {
+        b.addEventListener("click", () => sendDesktopTweaks({ preset: b.getAttribute("data-preset") }));
+      });
+      twDenoise.addEventListener("click", () => sendDesktopTweaks({ denoiseEnabled: !dtState.denoiseEnabled }));
+      twGate.addEventListener("click", () => sendDesktopTweaks({ gateEnabled: !dtState.gateEnabled }));
+      twMonitor.addEventListener("click", () => sendDesktopTweaks({ monitorEnabled: !dtState.monitorEnabled }));
+
+      function applyGainFromX(clientX) {
+        const rect = twGainSlider.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const ratio = clamp01((clientX - rect.left) / rect.width);
+        const snapped = Math.round((-24 + ratio * 48) * 2) / 2;
+        if (snapped !== dtState.gainDb) {
+          dtState.gainDb = snapped;
+          dtState.preset = "custom";
+          renderDesktopTweaksUI();
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "updateDesktopTweaks", gainDb: snapped }));
+          }
+        }
+      }
+      twGainSlider.addEventListener("pointerdown", (e) => {
+        if (!wsConnected) return;
+        e.preventDefault(); e.stopPropagation();
+        twGainSlider.setPointerCapture(e.pointerId);
+        applyGainFromX(e.clientX);
+      });
+      twGainSlider.addEventListener("pointermove", (e) => {
+        if (!wsConnected || e.buttons === 0) return;
+        e.preventDefault(); e.stopPropagation();
+        applyGainFromX(e.clientX);
+      });
+      twGainSlider.addEventListener("dblclick", () => {
+        if (wsConnected) sendDesktopTweaks({ gainDb: 0 });
+      });
+
+      // Page navigation + interactive 1:1 horizontal & vertical connected 2-screen swipe
       let currentPage = 0;
 
       function setPage(nextPage, withHaptic = false) {
@@ -1267,6 +1750,7 @@
         pagerTrack.setAttribute("data-page", String(currentPage));
         dotPage0.classList.toggle("active", currentPage === 0);
         dotPage1.classList.toggle("active", currentPage === 1);
+        backFromTweaksLabel.textContent = currentPage === 0 ? "Mic" : "Remote";
         if (currentPage === 1) {
           requestAnimationFrame(paintMiniPill);
         }
@@ -1290,15 +1774,23 @@
       let swipeStartX = 0;
       let swipeStartY = 0;
       let swipeDx = 0;
+      let swipeDy = 0;
       let swipeLastX = 0;
+      let swipeLastY = 0;
       let swipeLastTime = 0;
-      let swipeVelocity = 0;
+      let swipeVelocityX = 0;
+      let swipeVelocityY = 0;
 
-      pager.addEventListener("touchstart", (e) => {
+      vStage.addEventListener("touchstart", (e) => {
         if (e.touches.length !== 1) return;
         const touch = e.touches[0];
-        // Conflict protection: on Overlay Remote page, let #touchpad own drags unless started near left edge (<34px)
-        if (currentPage === 1 && touchpad.contains(e.target) && touch.clientX >= 34) {
+        if (vPage === 1) {
+          const onHdr = Boolean(e.target.closest && e.target.closest(".tweaks-header"));
+          if (sheetScroll.scrollTop > 0 && !onHdr) {
+            swipeTracking = false;
+            return;
+          }
+        } else if (currentPage === 1 && touchpad.contains(e.target) && touch.clientX >= 34) {
           swipeTracking = false;
           return;
         }
@@ -1307,70 +1799,100 @@
         swipeStartX = touch.clientX;
         swipeStartY = touch.clientY;
         swipeDx = 0;
+        swipeDy = 0;
         swipeLastX = touch.clientX;
+        swipeLastY = touch.clientY;
         swipeLastTime = performance.now();
-        swipeVelocity = 0;
+        swipeVelocityX = 0;
+        swipeVelocityY = 0;
       }, { passive: true });
 
-      pager.addEventListener("touchmove", (e) => {
+      vStage.addEventListener("touchmove", (e) => {
         if (!swipeTracking || e.touches.length !== 1) return;
         const touch = e.touches[0];
         const dx = touch.clientX - swipeStartX;
         const dy = touch.clientY - swipeStartY;
 
         if (swipeLocked === null) {
-          if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+          if (vPage === 0 && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
             swipeLocked = "h";
             pagerTrack.classList.add("dragging");
-          } else if (Math.abs(dy) > 8) {
-            swipeLocked = "v";
-            swipeTracking = false;
-            return;
+          } else if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+            if (vPage === 0 && dy < -10) {
+              swipeLocked = "v";
+              vStageTrack.classList.add("dragging");
+            } else if (vPage === 1 && dy > 10) {
+              swipeLocked = "v";
+              vStageTrack.classList.add("dragging");
+            } else {
+              swipeTracking = false;
+              return;
+            }
           } else {
             return;
           }
         }
 
-        if (swipeLocked !== "h") return;
         e.preventDefault();
-
         const now = performance.now();
         const dt = Math.max(1, now - swipeLastTime);
-        swipeVelocity = (touch.clientX - swipeLastX) / dt;
+        swipeVelocityX = (touch.clientX - swipeLastX) / dt;
+        swipeVelocityY = (touch.clientY - swipeLastY) / dt;
         swipeLastX = touch.clientX;
+        swipeLastY = touch.clientY;
         swipeLastTime = now;
         swipeDx = dx;
+        swipeDy = dy;
 
-        const vw = pager.clientWidth || window.innerWidth || 360;
-        let effectiveDx = dx;
-        if ((currentPage === 0 && dx > 0) || (currentPage === 1 && dx < 0)) {
-          effectiveDx = dx * 0.28;
+        if (swipeLocked === "h") {
+          const vw = pager.clientWidth || window.innerWidth || 360;
+          let effectiveDx = dx;
+          if ((currentPage === 0 && dx > 0) || (currentPage === 1 && dx < 0)) {
+            effectiveDx = dx * 0.28;
+          }
+          const offsetPx = -currentPage * vw + effectiveDx;
+          pagerTrack.style.transform = `translate3d(${offsetPx.toFixed(1)}px, 0, 0)`;
+        } else {
+          const vh = vStage.clientHeight || window.innerHeight || 720;
+          let effectiveDy = dy;
+          if ((vPage === 0 && dy > 0) || (vPage === 1 && dy < 0)) {
+            effectiveDy = dy * 0.28;
+          }
+          const offsetY = -vPage * vh + effectiveDy;
+          vStageTrack.style.transform = `translate3d(0, ${offsetY.toFixed(1)}px, 0)`;
         }
-        const offsetPx = -currentPage * vw + effectiveDx;
-        pagerTrack.style.transform = `translate3d(${offsetPx.toFixed(1)}px, 0, 0)`;
       }, { passive: false });
 
       function finishSwipe() {
         if (!swipeTracking) return;
         swipeTracking = false;
-        if (swipeLocked !== "h") {
-          swipeLocked = null;
-          return;
-        }
+        const mode = swipeLocked;
         swipeLocked = null;
+        if (!mode) return;
 
-        const vw = pager.clientWidth || window.innerWidth || 360;
-        let targetPage = currentPage;
-        if (currentPage === 0 && (swipeDx < -vw * 0.24 || swipeVelocity < -0.35)) {
-          targetPage = 1;
-        } else if (currentPage === 1 && (swipeDx > vw * 0.24 || swipeVelocity > 0.35)) {
-          targetPage = 0;
+        if (mode === "h") {
+          const vw = pager.clientWidth || window.innerWidth || 360;
+          let targetPage = currentPage;
+          if (currentPage === 0 && (swipeDx < -vw * 0.24 || swipeVelocityX < -0.35)) {
+            targetPage = 1;
+          } else if (currentPage === 1 && (swipeDx > vw * 0.24 || swipeVelocityX > 0.35)) {
+            targetPage = 0;
+          }
+          setPage(targetPage, true);
+        } else if (mode === "v") {
+          const vh = vStage.clientHeight || window.innerHeight || 720;
+          let targetV = vPage;
+          if (vPage === 0 && (swipeDy < -vh * 0.16 || swipeVelocityY < -0.35)) {
+            targetV = 1;
+          } else if (vPage === 1 && (swipeDy > vh * 0.16 || swipeVelocityY > 0.35)) {
+            targetV = 0;
+          }
+          setVPage(targetV, true);
         }
-        setPage(targetPage, true);
       }
 
-      pager.addEventListener("touchend", finishSwipe, { passive: true });
-      pager.addEventListener("touchcancel", finishSwipe, { passive: true });
+      vStage.addEventListener("touchend", finishSwipe, { passive: true });
+      vStage.addEventListener("touchcancel", finishSwipe, { passive: true });
 
       window.addEventListener("resize", paintMiniPill);
 
@@ -1779,6 +2301,16 @@
                 paintMiniPill();
               }
               updateRemoteUI();
+            } else if (msg.type === "desktopTweaks") {
+              if (msg.orientation === "horizontal" || msg.orientation === "vertical") dtState.orientation = msg.orientation;
+              if (typeof msg.compact === "boolean") dtState.compact = msg.compact;
+              if (typeof msg.autoCompactSec === "number") dtState.autoCompactSec = msg.autoCompactSec;
+              if (typeof msg.preset === "string") dtState.preset = msg.preset;
+              if (typeof msg.gainDb === "number") dtState.gainDb = msg.gainDb;
+              if (typeof msg.denoiseEnabled === "boolean") dtState.denoiseEnabled = msg.denoiseEnabled;
+              if (typeof msg.gateEnabled === "boolean") dtState.gateEnabled = msg.gateEnabled;
+              if (typeof msg.monitorEnabled === "boolean") dtState.monitorEnabled = msg.monitorEnabled;
+              renderDesktopTweaksUI();
             }
           } catch {}
         };
@@ -1806,6 +2338,7 @@
           } else {
             micCycleLabel.textContent = "Mic";
           }
+          updateMicModeIcons();
         } catch {}
       }
 
@@ -1891,6 +2424,7 @@
         const nextIdx = (curIdx + 1) % audioInputs.length;
         selectedDeviceId = audioInputs[nextIdx].deviceId;
         micCycleLabel.textContent = `Mic ${nextIdx + 1}/${audioInputs.length}`;
+        updateMicModeIcons();
         if (active) {
           try { await startAudio(); } catch (e) { showErr(e.message); }
         }
@@ -1910,16 +2444,21 @@
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
         haptic(10);
         overlayPosition = position;
-        targetX = 0.5;
-        targetY = position === "top-center" ? 0.0 : 1.0;
+        if (position === "left-center") {
+          targetX = 0.0; targetY = 0.5;
+        } else if (position === "right-center") {
+          targetX = 1.0; targetY = 0.5;
+        } else {
+          targetX = 0.5; targetY = position === "top-center" ? 0.0 : 1.0;
+        }
         padX = lastSentX = targetX;
         padY = lastSentY = targetY;
         paintMiniPill();
         updateRemoteUI();
         ws.send(JSON.stringify({ type: "setOverlayPosition", position }));
       }
-      btnSnapTop.addEventListener("click", () => snapOverlay("top-center"));
-      btnSnapBottom.addEventListener("click", () => snapOverlay("bottom-center"));
+      btnSnapTop.addEventListener("click", () => snapOverlay(dtState.orientation === "vertical" ? "left-center" : "top-center"));
+      btnSnapBottom.addEventListener("click", () => snapOverlay(dtState.orientation === "vertical" ? "right-center" : "bottom-center"));
 
       function toggleRemoteTab(tab) {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -1967,7 +2506,6 @@
       }
 
       document.querySelectorAll(".dock-item[data-tip], .mini-mode-pill[data-tip]").forEach((el) => {
-        const tipText = el.getAttribute("data-tip") || "";
         const btn = el.classList.contains("mini-mode-pill") ? el : el.querySelector(".dock-btn");
 
         el.addEventListener("pointerenter", (e) => {
@@ -1975,7 +2513,7 @@
           hideHoldTip();
           holdTimer = setTimeout(() => {
             holdTimer = null;
-            holdTip.textContent = tipText;
+            holdTip.textContent = el.getAttribute("data-tip") || "";
             holdTip.classList.add("show");
           }, 180);
         });
@@ -1987,7 +2525,7 @@
           holdTimer = setTimeout(() => {
             holdTimer = null;
             didLongPress = true;
-            holdTip.textContent = tipText;
+            holdTip.textContent = el.getAttribute("data-tip") || "";
             holdTip.classList.add("show");
             haptic(6);
           }, 380);

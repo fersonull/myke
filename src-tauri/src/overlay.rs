@@ -14,11 +14,17 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+M";
 pub const DEFAULT_POSITION: &str = "bottom-center";
 pub const DEFAULT_HOTKEY_MODE: &str = "toggle";
+pub const DEFAULT_ORIENTATION: &str = "horizontal";
+pub const DEFAULT_VERTICAL_SIDE: &str = "right";
 
 pub const COMPACT_WIDTH: f64 = 388.0;
 pub const COMPACT_HEIGHT: f64 = 112.0;
 pub const EXPANDED_WIDTH: f64 = 388.0;
 pub const EXPANDED_HEIGHT: f64 = 488.0;
+pub const VERTICAL_COMPACT_WIDTH: f64 = 224.0;
+pub const VERTICAL_COMPACT_HEIGHT: f64 = 388.0;
+pub const VERTICAL_EXPANDED_WIDTH: f64 = 464.0;
+pub const VERTICAL_EXPANDED_HEIGHT: f64 = 424.0;
 pub const ANCHOR_MARGIN_TOP_LOGICAL: f64 = 12.0;
 pub const ANCHOR_MARGIN_BOTTOM_LOGICAL: f64 = 12.0;
 
@@ -34,6 +40,14 @@ fn default_hotkey_mode() -> String {
     DEFAULT_HOTKEY_MODE.to_string()
 }
 
+fn default_orientation() -> String {
+    DEFAULT_ORIENTATION.to_string()
+}
+
+fn default_vertical_side() -> String {
+    DEFAULT_VERTICAL_SIDE.to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -45,6 +59,10 @@ pub struct OverlayConfig {
     pub position: String,
     #[serde(default = "default_hotkey_mode")]
     pub hotkey_mode: String,
+    #[serde(default = "default_orientation")]
+    pub orientation: String,
+    #[serde(default = "default_vertical_side")]
+    pub vertical_side: String,
 }
 
 impl Default for OverlayConfig {
@@ -53,6 +71,8 @@ impl Default for OverlayConfig {
             hotkey: DEFAULT_HOTKEY.to_string(),
             position: DEFAULT_POSITION.to_string(),
             hotkey_mode: DEFAULT_HOTKEY_MODE.to_string(),
+            orientation: DEFAULT_ORIENTATION.to_string(),
+            vertical_side: DEFAULT_VERTICAL_SIDE.to_string(),
         }
     }
 }
@@ -73,6 +93,8 @@ pub struct PersistedConfig {
     pub position: String,
     #[serde(default = "default_hotkey_mode")]
     pub hotkey_mode: String,
+    #[serde(default = "default_orientation")]
+    pub orientation: String,
     #[serde(default)]
     pub dsp: DspSettings,
     #[serde(default)]
@@ -93,6 +115,7 @@ impl Default for PersistedConfig {
             hotkey: DEFAULT_HOTKEY.to_string(),
             position: DEFAULT_POSITION.to_string(),
             hotkey_mode: DEFAULT_HOTKEY_MODE.to_string(),
+            orientation: DEFAULT_ORIENTATION.to_string(),
             dsp: DspSettings::default(),
             output_device: None,
             pairing_token: None,
@@ -104,11 +127,13 @@ impl Default for PersistedConfig {
 }
 
 impl PersistedConfig {
-    pub fn overlay_view(&self) -> OverlayConfig {
+    pub fn overlay_view(&self, vertical_side: String) -> OverlayConfig {
         OverlayConfig {
             hotkey: self.hotkey.clone(),
             position: self.position.clone(),
             hotkey_mode: self.hotkey_mode.clone(),
+            orientation: self.orientation.clone(),
+            vertical_side,
         }
     }
 
@@ -130,21 +155,29 @@ pub struct OverlayToggledPayload {
 pub struct OverlayManager {
     pub config: Arc<RwLock<PersistedConfig>>,
     pub expanded: Arc<AtomicBool>,
+    vertical_side: Arc<RwLock<String>>,
     last_rect: Arc<Mutex<Option<(i32, i32, i32, i32)>>>,
 }
 
 impl OverlayManager {
     pub fn load() -> Self {
         let cfg = load_config_from_disk();
+        let initial_side = if cfg.position == "left-center" {
+            "left".to_string()
+        } else {
+            DEFAULT_VERTICAL_SIDE.to_string()
+        };
         Self {
             config: Arc::new(RwLock::new(cfg)),
             expanded: Arc::new(AtomicBool::new(false)),
+            vertical_side: Arc::new(RwLock::new(initial_side)),
             last_rect: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn get_config(&self) -> OverlayConfig {
-        self.config.read().overlay_view()
+        let side = self.vertical_side.read().clone();
+        self.config.read().overlay_view(side)
     }
 
     pub fn get_persisted_config(&self) -> PersistedConfig {
@@ -205,7 +238,59 @@ impl OverlayManager {
             cfg.clone()
         };
         save_config_to_disk(&snapshot)?;
-        Ok(snapshot.overlay_view())
+        Ok(snapshot.overlay_view(self.vertical_side.read().clone()))
+    }
+
+    pub fn set_orientation(
+        &self,
+        app: &AppHandle,
+        raw_orientation: String,
+    ) -> Result<OverlayConfig, String> {
+        let orientation = validate_orientation(&raw_orientation)?;
+        // Determine vertical side from current window x vs monitor midpoint when switching to vertical
+        if orientation == "vertical" {
+            if let Some(window) = app.get_webview_window("main") {
+                if let (Some(mon), Ok(pos), Ok(size)) = (
+                    window
+                        .current_monitor()
+                        .ok()
+                        .flatten()
+                        .or_else(|| window.primary_monitor().ok().flatten()),
+                    window.outer_position(),
+                    window.outer_size(),
+                ) {
+                    let wa = mon.work_area();
+                    let mid_x = wa.position.x + (wa.size.width as i32 / 2);
+                    let win_cx = pos.x + (size.width as i32 / 2);
+                    *self.vertical_side.write() = if win_cx < mid_x {
+                        "left".to_string()
+                    } else {
+                        "right".to_string()
+                    };
+                }
+            }
+        }
+        let side = self.vertical_side.read().clone();
+        let snapshot = {
+            let mut cfg = self.config.write();
+            cfg.orientation = orientation.to_string();
+            if orientation == "vertical" {
+                if cfg.position == "top-center" || cfg.position == "bottom-center" {
+                    cfg.position = if side == "left" {
+                        "left-center".to_string()
+                    } else {
+                        "right-center".to_string()
+                    };
+                }
+            } else if cfg.position == "left-center" || cfg.position == "right-center" {
+                cfg.position = DEFAULT_POSITION.to_string();
+            }
+            cfg.clone()
+        };
+        save_config_to_disk(&snapshot)?;
+        self.invalidate_cached_rect();
+        self.apply_window_geometry(app)?;
+        Ok(snapshot.overlay_view(side))
     }
 
     pub fn get_dictation_auto_paste(&self) -> bool {
@@ -255,7 +340,7 @@ impl OverlayManager {
                 cfg.clone()
             };
             save_config_to_disk(&snapshot)?;
-            return Ok(snapshot.overlay_view());
+            return Ok(snapshot.overlay_view(self.vertical_side.read().clone()));
         }
 
         let gs = app.global_shortcut();
@@ -281,7 +366,7 @@ impl OverlayManager {
             cfg.clone()
         };
         save_config_to_disk(&snapshot)?;
-        Ok(snapshot.overlay_view())
+        Ok(snapshot.overlay_view(self.vertical_side.read().clone()))
     }
 
     pub fn set_position(
@@ -290,16 +375,21 @@ impl OverlayManager {
         raw_position: String,
     ) -> Result<OverlayConfig, String> {
         let position = validate_position(&raw_position)?;
+        if position == "left-center" {
+            *self.vertical_side.write() = "left".to_string();
+        } else if position == "right-center" {
+            *self.vertical_side.write() = "right".to_string();
+        }
         let snapshot = {
             let mut cfg = self.config.write();
             cfg.position = position.to_string();
             cfg.clone()
         };
         save_config_to_disk(&snapshot)?;
-        // Explicit Top/Bottom snap always re-centers even if user previously dragged the window
+        // Explicit edge snap always re-anchors even if user previously dragged the window
         self.invalidate_cached_rect();
         self.apply_window_geometry(app)?;
-        Ok(snapshot.overlay_view())
+        Ok(snapshot.overlay_view(self.vertical_side.read().clone()))
     }
 
     pub fn set_expanded(&self, app: &AppHandle, expanded: bool) -> Result<(), String> {
@@ -310,12 +400,39 @@ impl OverlayManager {
         let Some(window) = app.get_webview_window("main") else {
             return Err("Main overlay window not found".to_string());
         };
-        let position = self.config.read().position.clone();
+        let (position, orientation) = {
+            let cfg = self.config.read();
+            (cfg.position.clone(), cfg.orientation.clone())
+        };
+        // Refresh vertical_side when expanding from compact vertical mode so popover opens inward
+        if orientation == "vertical" && !was_expanded && expanded {
+            if let (Some(mon), Ok(pos), Ok(size)) = (
+                window
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .or_else(|| window.primary_monitor().ok().flatten()),
+                window.outer_position(),
+                window.outer_size(),
+            ) {
+                let wa = mon.work_area();
+                let mid_x = wa.position.x + (wa.size.width as i32 / 2);
+                let win_cx = pos.x + (size.width as i32 / 2);
+                *self.vertical_side.write() = if win_cx < mid_x {
+                    "left".to_string()
+                } else {
+                    "right".to_string()
+                };
+            }
+        }
+        let vertical_side = self.vertical_side.read().clone();
         resize_overlay_preserving_position(
             &window,
             was_expanded,
             expanded,
             &position,
+            &orientation,
+            &vertical_side,
             &self.last_rect,
         )
     }
@@ -328,9 +445,20 @@ impl OverlayManager {
         let Some(window) = app.get_webview_window("main") else {
             return Err("Main overlay window not found".to_string());
         };
-        let position = self.config.read().position.clone();
+        let (position, orientation) = {
+            let cfg = self.config.read();
+            (cfg.position.clone(), cfg.orientation.clone())
+        };
+        let vertical_side = self.vertical_side.read().clone();
         let expanded = self.is_expanded();
-        position_overlay_window(&window, &position, expanded, &self.last_rect)
+        position_overlay_window(
+            &window,
+            &position,
+            &orientation,
+            &vertical_side,
+            expanded,
+            &self.last_rect,
+        )
     }
 }
 
@@ -360,6 +488,9 @@ pub fn parse_persisted_config(raw: &str) -> Result<PersistedConfig, String> {
     }
     if validate_hotkey_mode(&cfg.hotkey_mode).is_err() {
         cfg.hotkey_mode = DEFAULT_HOTKEY_MODE.to_string();
+    }
+    if validate_orientation(&cfg.orientation).is_err() {
+        cfg.orientation = DEFAULT_ORIENTATION.to_string();
     }
     // Always start unmuted with headphone monitor off on fresh launch
     cfg.dsp.muted = false;
@@ -435,8 +566,10 @@ pub fn validate_position(pos: &str) -> Result<&'static str, String> {
     match pos.trim() {
         "bottom-center" => Ok("bottom-center"),
         "top-center" => Ok("top-center"),
+        "left-center" => Ok("left-center"),
+        "right-center" => Ok("right-center"),
         other => Err(format!(
-            "Invalid overlay position '{}' (expected 'bottom-center' or 'top-center')",
+            "Invalid overlay position '{}' (expected 'bottom-center', 'top-center', 'left-center', or 'right-center')",
             other
         )),
     }
@@ -450,6 +583,31 @@ pub fn validate_hotkey_mode(mode: &str) -> Result<&'static str, String> {
             "Invalid hotkey mode '{}' (expected 'toggle' or 'ptt')",
             other
         )),
+    }
+}
+
+pub fn validate_orientation(orientation: &str) -> Result<&'static str, String> {
+    match orientation.trim() {
+        "horizontal" => Ok("horizontal"),
+        "vertical" => Ok("vertical"),
+        other => Err(format!(
+            "Invalid overlay orientation '{}' (expected 'horizontal' or 'vertical')",
+            other
+        )),
+    }
+}
+
+pub fn dimensions_for_orientation(orientation: &str, expanded: bool) -> (f64, f64) {
+    if orientation == "vertical" {
+        if expanded {
+            (VERTICAL_EXPANDED_WIDTH, VERTICAL_EXPANDED_HEIGHT)
+        } else {
+            (VERTICAL_COMPACT_WIDTH, VERTICAL_COMPACT_HEIGHT)
+        }
+    } else if expanded {
+        (EXPANDED_WIDTH, EXPANDED_HEIGHT)
+    } else {
+        (COMPACT_WIDTH, COMPACT_HEIGHT)
     }
 }
 
@@ -472,20 +630,36 @@ pub fn compute_anchor_physical_position(
     };
     let margin = (margin_logical * scale_factor).round() as i32;
 
-    let x = work_x + ((work_w as i32 - win_w) / 2);
-    let y = if position == "top-center" {
-        work_y + margin
-    } else {
-        work_y + work_h as i32 - win_h - margin
-    };
-    (x, y)
+    match position {
+        "left-center" => {
+            let x = work_x + margin;
+            let y = work_y + ((work_h as i32 - win_h) / 2);
+            (x, y)
+        }
+        "right-center" => {
+            let x = work_x + work_w as i32 - win_w - margin;
+            let y = work_y + ((work_h as i32 - win_h) / 2);
+            (x, y)
+        }
+        "top-center" => {
+            let x = work_x + ((work_w as i32 - win_w) / 2);
+            let y = work_y + margin;
+            (x, y)
+        }
+        _ => {
+            let x = work_x + ((work_w as i32 - win_w) / 2);
+            let y = work_y + work_h as i32 - win_h - margin;
+            (x, y)
+        }
+    }
 }
 
 pub fn anchor_normalized_coords(position: &str) -> (f64, f64) {
-    if position == "top-center" {
-        (0.5, 0.0)
-    } else {
-        (0.5, 1.0)
+    match position {
+        "top-center" => (0.5, 0.0),
+        "left-center" => (0.0, 0.5),
+        "right-center" => (1.0, 0.5),
+        _ => (0.5, 1.0),
     }
 }
 
@@ -597,6 +771,7 @@ fn set_window_rect_atomic(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn compute_resized_position(
     current_x: i32,
     current_y: i32,
@@ -609,33 +784,79 @@ pub fn compute_resized_position(
     work_w: u32,
     work_h: u32,
 ) -> (i32, i32, u32, u32) {
-    let logical_w = if expanded {
-        EXPANDED_WIDTH
-    } else {
-        COMPACT_WIDTH
-    };
-    let logical_h = if expanded {
-        EXPANDED_HEIGHT
-    } else {
-        COMPACT_HEIGHT
-    };
+    compute_resized_position_for_orientation(
+        current_x,
+        current_y,
+        was_expanded,
+        expanded,
+        position,
+        DEFAULT_ORIENTATION,
+        DEFAULT_VERTICAL_SIDE,
+        scale,
+        work_x,
+        work_y,
+        work_w,
+        work_h,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_resized_position_for_orientation(
+    current_x: i32,
+    current_y: i32,
+    was_expanded: bool,
+    expanded: bool,
+    position: &str,
+    orientation: &str,
+    vertical_side: &str,
+    scale: f64,
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+) -> (i32, i32, u32, u32) {
+    let (logical_w, logical_h) = dimensions_for_orientation(orientation, expanded);
     let win_w = (logical_w * scale).round().max(1.0) as u32;
     let win_h = (logical_h * scale).round().max(1.0) as u32;
-    let delta_y = ((EXPANDED_HEIGHT - COMPACT_HEIGHT) * scale).round() as i32;
 
-    let raw_y = if position == "top-center" {
-        current_y
-    } else if !was_expanded && expanded {
-        current_y - delta_y
-    } else if was_expanded && !expanded {
-        current_y + delta_y
+    let (raw_x, raw_y) = if orientation == "vertical" {
+        let delta_x = ((VERTICAL_EXPANDED_WIDTH - VERTICAL_COMPACT_WIDTH) * scale).round() as i32;
+        let half_dy =
+            (((VERTICAL_EXPANDED_HEIGHT - VERTICAL_COMPACT_HEIGHT) * 0.5) * scale).round() as i32;
+        let x = if vertical_side == "left" {
+            current_x
+        } else if !was_expanded && expanded {
+            current_x - delta_x
+        } else if was_expanded && !expanded {
+            current_x + delta_x
+        } else {
+            current_x
+        };
+        let y = if !was_expanded && expanded {
+            current_y - half_dy
+        } else if was_expanded && !expanded {
+            current_y + half_dy
+        } else {
+            current_y
+        };
+        (x, y)
     } else {
-        current_y
+        let delta_y = ((EXPANDED_HEIGHT - COMPACT_HEIGHT) * scale).round() as i32;
+        let y = if position == "top-center" {
+            current_y
+        } else if !was_expanded && expanded {
+            current_y - delta_y
+        } else if was_expanded && !expanded {
+            current_y + delta_y
+        } else {
+            current_y
+        };
+        (current_x, y)
     };
 
     let max_x = work_x + (work_w as i32 - win_w as i32).max(0);
     let max_y = work_y + (work_h as i32 - win_h as i32).max(0);
-    let clamped_x = current_x.clamp(work_x, max_x);
+    let clamped_x = raw_x.clamp(work_x, max_x);
     let clamped_y = raw_y.clamp(work_y, max_y);
     (clamped_x, clamped_y, win_w, win_h)
 }
@@ -682,13 +903,11 @@ pub fn resize_overlay_preserving_position(
     was_expanded: bool,
     expanded: bool,
     position: &str,
+    orientation: &str,
+    vertical_side: &str,
     last_rect: &Mutex<Option<(i32, i32, i32, i32)>>,
 ) -> Result<(), String> {
-    let (logical_w, logical_h) = if expanded {
-        (EXPANDED_WIDTH, EXPANDED_HEIGHT)
-    } else {
-        (COMPACT_WIDTH, COMPACT_HEIGHT)
-    };
+    let (logical_w, logical_h) = dimensions_for_orientation(orientation, expanded);
 
     let monitor = window
         .current_monitor()
@@ -697,17 +916,26 @@ pub fn resize_overlay_preserving_position(
         .or_else(|| window.primary_monitor().ok().flatten());
 
     let (Some(mon), Ok(outer_pos)) = (monitor, window.outer_position()) else {
-        return position_overlay_window(window, position, expanded, last_rect);
+        return position_overlay_window(
+            window,
+            position,
+            orientation,
+            vertical_side,
+            expanded,
+            last_rect,
+        );
     };
 
     let scale = mon.scale_factor();
     let wa = mon.work_area();
-    let (x, y, win_w, win_h) = compute_resized_position(
+    let (x, y, win_w, win_h) = compute_resized_position_for_orientation(
         outer_pos.x,
         outer_pos.y,
         was_expanded,
         expanded,
         position,
+        orientation,
+        vertical_side,
         scale,
         wa.position.x,
         wa.position.y,
@@ -729,14 +957,12 @@ pub fn resize_overlay_preserving_position(
 pub fn position_overlay_window(
     window: &WebviewWindow,
     position: &str,
+    orientation: &str,
+    vertical_side: &str,
     expanded: bool,
     last_rect: &Mutex<Option<(i32, i32, i32, i32)>>,
 ) -> Result<(), String> {
-    let (logical_w, logical_h) = if expanded {
-        (EXPANDED_WIDTH, EXPANDED_HEIGHT)
-    } else {
-        (COMPACT_WIDTH, COMPACT_HEIGHT)
-    };
+    let (logical_w, logical_h) = dimensions_for_orientation(orientation, expanded);
 
     let monitor = window
         .primary_monitor()
@@ -747,6 +973,18 @@ pub fn position_overlay_window(
     if let Some(mon) = monitor {
         let scale = mon.scale_factor();
         let wa = mon.work_area();
+        let phys_w = (logical_w * scale).round() as i32;
+        let phys_h = (logical_h * scale).round() as i32;
+        let effective_pos = if orientation == "vertical" {
+            if position == "left-center" || (position != "right-center" && vertical_side == "left")
+            {
+                "left-center"
+            } else {
+                "right-center"
+            }
+        } else {
+            position
+        };
         let (x, y) = compute_anchor_physical_position(
             wa.position.x,
             wa.position.y,
@@ -755,10 +993,8 @@ pub fn position_overlay_window(
             scale,
             logical_w,
             logical_h,
-            position,
+            effective_pos,
         );
-        let phys_w = (logical_w * scale).round() as i32;
-        let phys_h = (logical_h * scale).round() as i32;
         apply_window_rect(
             window, x, y, phys_w, phys_h, logical_w, logical_h, last_rect,
         )?;
@@ -784,6 +1020,8 @@ mod tests {
             hotkey: "Alt+M".to_string(),
             position: "top-center".to_string(),
             hotkey_mode: "ptt".to_string(),
+            orientation: "vertical".to_string(),
+            vertical_side: "left".to_string(),
         };
         let json = serde_json::to_string(&cfg).expect("serialize");
         let decoded: OverlayConfig = serde_json::from_str(&json).expect("deserialize");
@@ -802,9 +1040,11 @@ mod tests {
     }
 
     #[test]
-    fn validate_position_accepts_bottom_and_top_center() {
+    fn validate_position_accepts_all_four_edges() {
         assert_eq!(validate_position("bottom-center"), Ok("bottom-center"));
         assert_eq!(validate_position("top-center"), Ok("top-center"));
+        assert_eq!(validate_position("left-center"), Ok("left-center"));
+        assert_eq!(validate_position("right-center"), Ok("right-center"));
         assert!(validate_position("center").is_err());
         assert!(validate_position("").is_err());
     }
@@ -843,9 +1083,40 @@ mod tests {
     }
 
     #[test]
-    fn anchor_normalized_coords_maps_top_and_bottom() {
+    fn compute_anchor_position_places_left_and_right_center_for_vertical() {
+        let (lx, ly) = compute_anchor_physical_position(
+            0,
+            0,
+            1920,
+            1040,
+            1.0,
+            VERTICAL_COMPACT_WIDTH,
+            VERTICAL_COMPACT_HEIGHT,
+            "left-center",
+        );
+        assert_eq!(lx, 12);
+        assert_eq!(ly, (1040 - 388) / 2);
+
+        let (rx, ry) = compute_anchor_physical_position(
+            0,
+            0,
+            1920,
+            1040,
+            1.0,
+            VERTICAL_COMPACT_WIDTH,
+            VERTICAL_COMPACT_HEIGHT,
+            "right-center",
+        );
+        assert_eq!(rx, 1920 - 224 - 12);
+        assert_eq!(ry, (1040 - 388) / 2);
+    }
+
+    #[test]
+    fn anchor_normalized_coords_maps_all_four_edges() {
         assert_eq!(anchor_normalized_coords("top-center"), (0.5, 0.0));
         assert_eq!(anchor_normalized_coords("bottom-center"), (0.5, 1.0));
+        assert_eq!(anchor_normalized_coords("left-center"), (0.0, 0.5));
+        assert_eq!(anchor_normalized_coords("right-center"), (1.0, 0.5));
     }
 
     #[test]
@@ -985,5 +1256,76 @@ mod tests {
         assert_eq!((cx, cy), (900, 120));
         assert_eq!(cw, (388.0 * 1.5_f64).round() as u32);
         assert_eq!(ch, (112.0 * 1.5_f64).round() as u32);
+    }
+
+    #[test]
+    fn vertical_expand_and_collapse_preserves_pill_position_on_right_and_left() {
+        // Right side: compact 224x388 at (1684, 326) -> expand shifts x left by 240 so right edge stays glued
+        let (ex, ey, ew, eh) = compute_resized_position_for_orientation(
+            1684,
+            326,
+            false,
+            true,
+            "right-center",
+            "vertical",
+            "right",
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!((ew, eh), (464, 424));
+        assert_eq!(ex + ew as i32, 1684 + 224);
+
+        let (cx, cy, cw, ch) = compute_resized_position_for_orientation(
+            ex,
+            ey,
+            true,
+            false,
+            "right-center",
+            "vertical",
+            "right",
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!((cx, cy, cw, ch), (1684, 326, 224, 388));
+
+        // Left side: compact 224x388 at (12, 326) -> expand keeps x=12 fixed, opens rightward
+        let (lx, ly, lw, lh) = compute_resized_position_for_orientation(
+            12,
+            326,
+            false,
+            true,
+            "left-center",
+            "vertical",
+            "left",
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!(lx, 12);
+        assert_eq!((lw, lh), (464, 424));
+
+        let (lcx, lcy, lcw, lch) = compute_resized_position_for_orientation(
+            lx,
+            ly,
+            true,
+            false,
+            "left-center",
+            "vertical",
+            "left",
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!((lcx, lcy, lcw, lch), (12, 326, 224, 388));
     }
 }

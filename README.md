@@ -29,8 +29,8 @@ deps/
 
 ### 2. Download & Launch `myke`
 
-1. Download the latest standalone Windows executable (**`myke.exe`**), Windows installer (**`myke_0.5.0_x64-setup.exe`**), or Android companion APK (**`myke-0.5.0-android.apk`**) from the **[Releases](../../releases)** page.
-2. Run **`myke_0.5.0_x64-setup.exe`** to install (or launch portable **`myke.exe`** directly).
+1. Download the latest standalone Windows executable (**`myke.exe`**), Windows installer (**`myke_0.6.0_x64-setup.exe`**), or Android companion APK (**`myke-0.6.0-android.apk`**) from the **[Releases](../../releases)** page.
+2. Run **`myke_0.6.0_x64-setup.exe`** to install (or launch portable **`myke.exe`** directly).
 3. When prompted by **Windows Defender Firewall**, allow `myke` on **Private networks** so your phone can connect over local Wi-Fi.
 4. Open the **Audio** tab on the `myke` pill overlay and confirm **`CABLE Input (VB-Audio Virtual Cable)`** is selected (auto-selected by default). Click **Test** to play a 440 Hz verification chime directly through the cable.
 5. In **Discord, Zoom, OBS, or Windows Sound Settings**, pick **`CABLE Output (VB-Audio Virtual Cable)`** as your **Microphone / Input** device.
@@ -61,7 +61,7 @@ bun run tauri build
 
 Production build outputs:
 - Portable executable: `src-tauri\target\release\myke.exe`
-- Windows NSIS installer: `src-tauri\target\release\bundle\nsis\myke_0.5.0_x64-setup.exe`
+- Windows NSIS installer: `src-tauri\target\release\bundle\nsis\myke_0.6.0_x64-setup.exe`
 
 Run frontend typecheck/build and Rust unit tests:
 

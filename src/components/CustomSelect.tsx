@@ -102,7 +102,6 @@ export function CustomSelect({
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={displayLabel}
         onClick={() => (open ? setOpen(false) : openMenu())}
       >
         <span class="cselect-value">{displayLabel}</span>
@@ -136,7 +135,6 @@ export function CustomSelect({
                 role="option"
                 aria-selected={isSelected}
                 class={`cselect-option ${isSelected ? "selected" : ""} ${isFocused ? "focused" : ""}`}
-                title={opt.label}
                 onMouseEnter={() => setFocusIdx(idx)}
                 onClick={() => selectByIndex(idx)}
               >
