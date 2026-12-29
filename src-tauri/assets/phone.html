@@ -429,6 +429,43 @@
       max-width: 300px;
     }
 
+    .warn-banner {
+      font-size: 11px;
+      color: #e5a00d;
+      text-align: center;
+      background: rgba(229, 160, 13, 0.12);
+      border: 1px solid rgba(229, 160, 13, 0.38);
+      border-radius: 999px;
+      padding: 5px 12px;
+      display: none;
+      max-width: 320px;
+    }
+
+    .stage-pills {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .mini-mode-pill {
+      height: 26px;
+      padding: 0 12px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #1b1e23 0%, #14161a 100%);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .mini-mode-pill.on {
+      background: var(--signal-nominal-dim);
+      border-color: var(--signal-nominal-border);
+      color: var(--signal-nominal);
+    }
+
     /* Smooth bottom page fade gradient into horizontal icon dock */
     .dock-stage {
       position: relative;
@@ -699,6 +736,7 @@
             </div>
             <div class="meta">
               <span id="wakeBadge" class="awake-dot" title="Screen wake lock active" aria-label="Screen awake"></span>
+              <span id="batPct" style="display:none"></span>
               <span id="rtt">-- ms</span>
               <button id="openRemoteBtn" class="hdr-btn hdr-btn-icon" type="button" aria-label="Open Overlay Remote" title="Overlay Remote">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -723,6 +761,11 @@
               </button>
             </div>
             <div id="status" class="status-line">Tap to start</div>
+            <div class="stage-pills">
+              <button id="pttBtn" class="mini-mode-pill" type="button" aria-pressed="false">PTT</button>
+              <button id="micCycleBtn" class="mini-mode-pill" type="button" style="display:none">Mic 1/2</button>
+            </div>
+            <div id="verWarn" class="warn-banner"></div>
             <div id="err" class="err"></div>
           </main>
 
@@ -890,6 +933,7 @@
 
   <script>
     (() => {
+      const APP_VERSION = "__MYKE_VERSION__";
       const params = new URLSearchParams(location.search);
       const TOKEN_KEY = "myke.token";
       const urlToken = params.get("token");
@@ -913,6 +957,10 @@
       const statusEl = document.getElementById("status");
       const brandWordmark = document.getElementById("brandWordmark");
       const rttEl = document.getElementById("rtt");
+      const batPctEl = document.getElementById("batPct");
+      const pttBtn = document.getElementById("pttBtn");
+      const micCycleBtn = document.getElementById("micCycleBtn");
+      const verWarnEl = document.getElementById("verWarn");
       const wakeBadge = document.getElementById("wakeBadge");
       const errEl = document.getElementById("err");
       const ringCanvas = document.getElementById("ring");
@@ -941,6 +989,10 @@
       const opts = { aec: true, agc: false, browserNs: false };
       let active = false;
       let muted = false;
+      let pttMode = false;
+      let pttHeld = false;
+      let audioInputs = [];
+      let selectedDeviceId = "";
       let overlayVisible = true;
       let overlayPosition = "bottom-center";
       let remoteTab = "none";
@@ -1122,8 +1174,8 @@
           puckLabel.textContent = "TAP TO START";
           statusEl.textContent = "Tap to start";
         } else if (muted) {
-          puckLabel.textContent = "MUTED";
-          statusEl.innerHTML = "<strong>Muted</strong>";
+          puckLabel.textContent = pttMode ? "HOLD TO TALK" : "MUTED";
+          statusEl.innerHTML = pttMode ? "<strong>PTT</strong> · Hold puck" : "<strong>Muted</strong>";
         } else {
           puckLabel.textContent = "ON AIR";
           const rateText = inputRate === 48000
@@ -1337,16 +1389,21 @@
         if (stream) stream.getTracks().forEach(t => t.stop());
         if (audioCtx) { try { await audioCtx.close(); } catch {} }
 
+        const audioConstraints = {
+          channelCount: 1,
+          sampleRate: { ideal: 48000 },
+          echoCancellation: opts.aec,
+          autoGainControl: opts.agc,
+          noiseSuppression: opts.browserNs
+        };
+        if (selectedDeviceId) {
+          audioConstraints.deviceId = { exact: selectedDeviceId };
+        }
         stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            channelCount: 1,
-            sampleRate: { ideal: 48000 },
-            echoCancellation: opts.aec,
-            autoGainControl: opts.agc,
-            noiseSuppression: opts.browserNs
-          },
+          audio: audioConstraints,
           video: false
         });
+        refreshAudioInputs();
 
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         try {
@@ -1394,6 +1451,7 @@
           wsConnected = true;
           updateRemoteUI();
           showErr("");
+          ws.send(JSON.stringify({ type: "hello", version: APP_VERSION, platform: "web" }));
           sendState();
           clearInterval(pingTimer);
           pingTimer = setInterval(() => {
@@ -1407,7 +1465,15 @@
           if (typeof e.data !== "string") return;
           try {
             const msg = JSON.parse(e.data);
-            if (msg.type === "pong") {
+            if (msg.type === "hello") {
+              const desktopVer = typeof msg.version === "string" ? msg.version.trim() : "";
+              if (desktopVer && APP_VERSION !== "__MYKE_VERSION__" && desktopVer !== APP_VERSION) {
+                verWarnEl.textContent = `Version mismatch · Desktop v${desktopVer} / Web v${APP_VERSION}`;
+                verWarnEl.style.display = "block";
+              } else {
+                verWarnEl.style.display = "none";
+              }
+            } else if (msg.type === "pong") {
               const ms = Math.max(1, Date.now() - msg.t);
               rttEl.textContent = `${ms} ms`;
               ws.send(JSON.stringify({ type: "rtt", ms }));
@@ -1492,7 +1558,34 @@
         };
       }
 
+      async function refreshAudioInputs() {
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+          const list = await navigator.mediaDevices.enumerateDevices();
+          audioInputs = list.filter((d) => d.kind === "audioinput");
+          if (audioInputs.length > 1) {
+            const idx = Math.max(0, audioInputs.findIndex((d) => d.deviceId === selectedDeviceId));
+            micCycleBtn.textContent = `Mic ${idx + 1}/${audioInputs.length}`;
+            micCycleBtn.style.display = "inline-flex";
+          } else {
+            micCycleBtn.style.display = "none";
+          }
+        } catch {}
+      }
+
+      if (navigator.getBattery) {
+        navigator.getBattery().then((bat) => {
+          const paintBat = () => {
+            batPctEl.textContent = `${Math.round(bat.level * 100)}%`;
+            batPctEl.style.display = "inline";
+          };
+          paintBat();
+          bat.addEventListener("levelchange", paintBat);
+        }).catch(() => {});
+      }
+
       async function toggleMicOrStart() {
+        if (pttMode && active) return;
         haptic(12);
         if (!active) {
           try {
@@ -1502,8 +1595,9 @@
             connectWs();
             await requestWakeLock();
             active = true;
-            muted = false;
+            muted = pttMode;
             updateUI();
+            sendState();
           } catch (e) {
             showErr(e && e.message ? e.message : "Microphone access denied");
             updateUI();
@@ -1516,7 +1610,51 @@
       }
 
       puck.addEventListener("click", toggleMicOrStart);
+      puck.addEventListener("pointerdown", (e) => {
+        if (!pttMode || !active) return;
+        e.preventDefault();
+        pttHeld = true;
+        haptic(12);
+        muted = false;
+        updateUI();
+        sendState();
+      });
+      function releasePtt() {
+        if (!pttMode || !active || !pttHeld) return;
+        pttHeld = false;
+        haptic(8);
+        muted = true;
+        updateUI();
+        sendState();
+      }
+      puck.addEventListener("pointerup", releasePtt);
+      puck.addEventListener("pointercancel", releasePtt);
+      puck.addEventListener("pointerleave", releasePtt);
       remoteMuteBtn.addEventListener("click", toggleMicOrStart);
+
+      pttBtn.addEventListener("click", () => {
+        haptic(10);
+        pttMode = !pttMode;
+        pttBtn.classList.toggle("on", pttMode);
+        pttBtn.setAttribute("aria-pressed", String(pttMode));
+        if (pttMode && active && !muted) {
+          muted = true;
+          sendState();
+        }
+        updateUI();
+      });
+
+      micCycleBtn.addEventListener("click", async () => {
+        if (audioInputs.length < 2) return;
+        haptic(10);
+        const curIdx = audioInputs.findIndex((d) => d.deviceId === selectedDeviceId);
+        const nextIdx = (curIdx + 1) % audioInputs.length;
+        selectedDeviceId = audioInputs[nextIdx].deviceId;
+        micCycleBtn.textContent = `Mic ${nextIdx + 1}/${audioInputs.length}`;
+        if (active) {
+          try { await startAudio(); } catch (e) { showErr(e.message); }
+        }
+      });
 
       function toggleOverlayHud() {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;

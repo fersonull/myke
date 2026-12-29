@@ -3,6 +3,8 @@ import { AudioCapture } from "./lib/audioCapture";
 import { MykeWsClient } from "./lib/wsClient";
 import { QrScanner, type PairingTarget } from "./components/QrScanner";
 
+declare const __APP_VERSION__: string;
+const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.3.0";
 const STORAGE_KEY = "myke.pairingTarget";
 
 function loadStoredTarget(): PairingTarget | null {
@@ -76,6 +78,11 @@ export function App() {
   );
   const [remoteTab, setRemoteTab] = useState<"none" | "qr" | "settings">("none");
   const [holdTipText, setHoldTipText] = useState<string | null>(null);
+  const [versionWarn, setVersionWarn] = useState<string | null>(null);
+  const [pttMode, setPttMode] = useState(false);
+  const [batteryPct, setBatteryPct] = useState<number | null>(null);
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
 
   // Refs for real-time loops & callbacks
   const ringCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -95,15 +102,18 @@ export function App() {
 
   const activeRef = useRef(active);
   const mutedRef = useRef(muted);
-  const optsRef = useRef({ aec, agc, browserNs });
+  const optsRef = useRef({ aec, agc, browserNs, deviceId: selectedDeviceId });
   const targetRef = useRef(target);
   const currentPageRef = useRef<0 | 1>(currentPage);
+  const pttModeRef = useRef(pttMode);
+  const pttHeldRef = useRef(false);
 
   activeRef.current = active;
   mutedRef.current = muted;
-  optsRef.current = { aec, agc, browserNs };
+  optsRef.current = { aec, agc, browserNs, deviceId: selectedDeviceId };
   targetRef.current = target;
   currentPageRef.current = currentPage;
+  pttModeRef.current = pttMode;
 
   // Touchpad smooth state
   const padStateRef = useRef({
@@ -243,6 +253,9 @@ export function App() {
             setWsConnected(true);
             setErrorMsg(null);
             setStatusOverride(null);
+            wsRef.current?.sendText(
+              JSON.stringify({ type: "hello", version: APP_VERSION, platform: "android" })
+            );
             sendState();
             if (pingTimerRef.current !== null) clearInterval(pingTimerRef.current);
             pingTimerRef.current = window.setInterval(() => {
@@ -252,7 +265,14 @@ export function App() {
           onMessage: (raw) => {
             try {
               const msg = JSON.parse(raw);
-              if (msg.type === "pong") {
+              if (msg.type === "hello") {
+                const desktopVer = typeof msg.version === "string" ? msg.version.trim() : "";
+                if (desktopVer && desktopVer !== APP_VERSION) {
+                  setVersionWarn(`Version mismatch · Desktop v${desktopVer} / App v${APP_VERSION}`);
+                } else {
+                  setVersionWarn(null);
+                }
+              } else if (msg.type === "pong") {
                 const ms = Math.max(1, Date.now() - msg.t);
                 setRttMs(ms);
                 wsRef.current?.sendText(JSON.stringify({ type: "rtt", ms }));
@@ -320,24 +340,64 @@ export function App() {
     [paintMiniPill, sendState, stopSession]
   );
 
-  const startAudioCapture = useCallback(async (opts: { aec: boolean; agc: boolean; browserNs: boolean }) => {
-    if (!captureRef.current) {
-      captureRef.current = new AudioCapture();
+  const refreshAudioInputs = useCallback(async () => {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const inputs = list.filter((d) => d.kind === "audioinput");
+      setAudioInputs(inputs);
+    } catch {
+      // ignore
     }
-    const rate = await captureRef.current.start(opts, (pcm, rms) => {
-      levelSmoothRef.current = levelSmoothRef.current * 0.72 + (mutedRef.current ? 0 : rms) * 0.28;
-      const ws = wsRef.current;
-      if (!ws || !ws.isOpen()) return;
-      const frame = new Uint8Array(8 + pcm.byteLength);
-      const view = new DataView(frame.buffer);
-      view.setUint32(0, seqRef.current++, true);
-      view.setUint32(4, Math.floor(performance.now()) >>> 0, true);
-      if (!mutedRef.current) {
-        frame.set(new Uint8Array(pcm), 8);
+  }, []);
+
+  const startAudioCapture = useCallback(
+    async (opts: { aec: boolean; agc: boolean; browserNs: boolean; deviceId?: string }) => {
+      if (!captureRef.current) {
+        captureRef.current = new AudioCapture();
       }
-      ws.sendBinary(frame.buffer);
-    });
-    setInputRate(rate);
+      const rate = await captureRef.current.start(opts, (pcm, rms) => {
+        levelSmoothRef.current =
+          levelSmoothRef.current * 0.72 + (mutedRef.current ? 0 : rms) * 0.28;
+        const ws = wsRef.current;
+        if (!ws || !ws.isOpen()) return;
+        const frame = new Uint8Array(8 + pcm.byteLength);
+        const view = new DataView(frame.buffer);
+        view.setUint32(0, seqRef.current++, true);
+        view.setUint32(4, Math.floor(performance.now()) >>> 0, true);
+        if (!mutedRef.current) {
+          frame.set(new Uint8Array(pcm), 8);
+        }
+        ws.sendBinary(frame.buffer);
+      });
+      setInputRate(rate);
+      void refreshAudioInputs();
+    },
+    [refreshAudioInputs]
+  );
+
+  // Battery level readout (when supported by Android WebView / browser)
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    const nav = navigator as unknown as {
+      getBattery?: () => Promise<{
+        level: number;
+        addEventListener: (ev: string, fn: () => void) => void;
+        removeEventListener: (ev: string, fn: () => void) => void;
+      }>;
+    };
+    if (typeof nav.getBattery === "function") {
+      void nav
+        .getBattery()
+        .then((bat) => {
+          const update = () => setBatteryPct(Math.round(bat.level * 100));
+          update();
+          bat.addEventListener("levelchange", update);
+          cleanup = () => bat.removeEventListener("levelchange", update);
+        })
+        .catch(() => {});
+    }
+    return () => cleanup?.();
   }, []);
 
   const startWithTarget = useCallback(
@@ -363,6 +423,7 @@ export function App() {
   );
 
   const handlePuckClick = async () => {
+    if (pttModeRef.current && activeRef.current) return;
     haptic(12);
     if (!target) {
       setScannerOpen(true);
@@ -370,11 +431,63 @@ export function App() {
     }
     if (!active) {
       await startWithTarget(target);
+      if (pttModeRef.current) {
+        mutedRef.current = true;
+        setMuted(true);
+        sendState();
+      }
     } else {
       const nextMuted = !muted;
       mutedRef.current = nextMuted;
       setMuted(nextMuted);
       sendState();
+    }
+  };
+
+  const handlePuckPointerDown = (e: PointerEvent) => {
+    if (!pttModeRef.current || !activeRef.current) return;
+    e.preventDefault();
+    pttHeldRef.current = true;
+    haptic(12);
+    mutedRef.current = false;
+    setMuted(false);
+    sendState();
+  };
+
+  const handlePuckPointerUp = () => {
+    if (!pttModeRef.current || !activeRef.current || !pttHeldRef.current) return;
+    pttHeldRef.current = false;
+    haptic(8);
+    mutedRef.current = true;
+    setMuted(true);
+    sendState();
+  };
+
+  const togglePttMode = () => {
+    haptic(10);
+    const next = !pttMode;
+    pttModeRef.current = next;
+    setPttMode(next);
+    if (next && activeRef.current && !mutedRef.current) {
+      mutedRef.current = true;
+      setMuted(true);
+      sendState();
+    }
+  };
+
+  const cycleMicCapsule = () => {
+    if (audioInputs.length < 2) return;
+    haptic(10);
+    const curIdx = audioInputs.findIndex((d) => d.deviceId === selectedDeviceId);
+    const nextIdx = (curIdx + 1) % audioInputs.length;
+    const nextDev = audioInputs[nextIdx];
+    setSelectedDeviceId(nextDev.deviceId);
+    const nextOpts = { ...optsRef.current, deviceId: nextDev.deviceId };
+    optsRef.current = nextOpts;
+    if (activeRef.current) {
+      void startAudioCapture(nextOpts).catch((e) =>
+        setErrorMsg(e instanceof Error ? e.message : "Audio device switch failed")
+      );
     }
   };
 
@@ -715,6 +828,7 @@ export function App() {
               </div>
               <div class="meta">
                 <span class={`awake-dot ${wakeActive ? "on" : ""}`} aria-label="Screen awake" />
+                {batteryPct !== null && <span class="bat-pct">{batteryPct}%</span>}
                 <span>{rttMs !== null ? `${rttMs} ms` : "-- ms"}</span>
                 <button
                   type="button"
@@ -760,6 +874,10 @@ export function App() {
                   type="button"
                   class={`puck ${isLive ? "live" : ""} ${isConnectedMuted ? "muted" : ""}`}
                   onClick={() => void handlePuckClick()}
+                  onPointerDown={handlePuckPointerDown}
+                  onPointerUp={handlePuckPointerUp}
+                  onPointerCancel={handlePuckPointerUp}
+                  onPointerLeave={handlePuckPointerUp}
                   aria-label="Start or mute microphone"
                 >
                   <svg class="puck-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -768,12 +886,48 @@ export function App() {
                     <line x1="12" y1="18" x2="12" y2="21" />
                   </svg>
                   <span class="puck-sub">
-                    {!target ? "SCAN QR" : !active ? "TAP TO START" : muted ? "MUTED" : "ON AIR"}
+                    {!target
+                      ? "SCAN QR"
+                      : !active
+                      ? "TAP TO START"
+                      : muted
+                      ? pttMode
+                        ? "HOLD TO TALK"
+                        : "MUTED"
+                      : "ON AIR"}
                   </span>
                 </button>
               </div>
 
               <div class="status-line">{statusText}</div>
+
+              <div class="stage-pills">
+                <button
+                  type="button"
+                  class={`mini-mode-pill ${pttMode ? "on" : ""}`}
+                  onClick={togglePttMode}
+                  aria-pressed={pttMode}
+                >
+                  PTT
+                </button>
+                {audioInputs.length > 1 && (
+                  <button
+                    type="button"
+                    class="mini-mode-pill"
+                    onClick={cycleMicCapsule}
+                    title="Switch microphone capsule"
+                  >
+                    Mic{" "}
+                    {Math.max(
+                      1,
+                      audioInputs.findIndex((d) => d.deviceId === selectedDeviceId) + 1
+                    )}
+                    /{audioInputs.length}
+                  </button>
+                )}
+              </div>
+
+              {versionWarn && <div class="warn-banner">{versionWarn}</div>}
 
               {!target && (
                 <button

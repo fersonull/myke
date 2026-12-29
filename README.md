@@ -29,8 +29,8 @@ deps/
 
 ### 2. Download & Launch `myke`
 
-1. Download the latest standalone Windows executable (**`myke.exe`**), Windows installer (**`myke_0.3.0_x64-setup.exe`**), or Android companion APK (**`myke-0.3.0-android.apk`**) from the **[Releases](../../releases)** page.
-2. Run **`myke_0.3.0_x64-setup.exe`** to install (or launch portable **`myke.exe`** directly).
+1. Download the latest standalone Windows executable (**`myke.exe`**), Windows installer (**`myke_0.4.0_x64-setup.exe`**), or Android companion APK (**`myke-0.4.0-android.apk`**) from the **[Releases](../../releases)** page.
+2. Run **`myke_0.4.0_x64-setup.exe`** to install (or launch portable **`myke.exe`** directly).
 3. When prompted by **Windows Defender Firewall**, allow `myke` on **Private networks** so your phone can connect over local Wi-Fi.
 4. Open the **Audio** tab on the `myke` pill overlay and confirm **`CABLE Input (VB-Audio Virtual Cable)`** is selected (auto-selected by default). Click **Test** to play a 440 Hz verification chime directly through the cable.
 5. In **Discord, Zoom, OBS, or Windows Sound Settings**, pick **`CABLE Output (VB-Audio Virtual Cable)`** as your **Microphone / Input** device.
@@ -61,7 +61,7 @@ bun run tauri build
 
 Production build outputs:
 - Portable executable: `src-tauri\target\release\myke.exe`
-- Windows NSIS installer: `src-tauri\target\release\bundle\nsis\myke_0.3.0_x64-setup.exe`
+- Windows NSIS installer: `src-tauri\target\release\bundle\nsis\myke_0.4.0_x64-setup.exe`
 
 Run frontend typecheck/build and Rust unit tests:
 
@@ -80,6 +80,8 @@ cargo test
 3. Accept the **one-time local HTTPS certificate prompt** in your phone's browser (required by mobile browsers for microphone access over LAN; certificates are generated locally on your PC and never leave your network).
 4. Tap the **mic puck** on your phone to start streaming 48 kHz mono audio.
 5. **Swipe left** on the phone screen (or tap the top-right touchpad icon) to open the **Overlay Remote** page — glide your finger across the touchpad to move the desktop pill anywhere on your monitor, snap it to **Top** or **Bottom**, toggle **HUD** visibility, or open **QR** / **Tweaks** remotely without interrupting mic streaming.
+
+> **iPhone / iOS users:** No App Store install is required — scan the QR code directly in **Safari** and tap **Share → Add to Home Screen** to launch the built-in web client in one tap.
 
 ---
 

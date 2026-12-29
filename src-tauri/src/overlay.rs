@@ -13,6 +13,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+M";
 pub const DEFAULT_POSITION: &str = "bottom-center";
+pub const DEFAULT_HOTKEY_MODE: &str = "toggle";
 
 pub const COMPACT_WIDTH: f64 = 388.0;
 pub const COMPACT_HEIGHT: f64 = 112.0;
@@ -29,11 +30,21 @@ fn default_position() -> String {
     DEFAULT_POSITION.to_string()
 }
 
+fn default_hotkey_mode() -> String {
+    DEFAULT_HOTKEY_MODE.to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayConfig {
     pub hotkey: String,
     pub position: String,
+    #[serde(default = "default_hotkey_mode")]
+    pub hotkey_mode: String,
 }
 
 impl Default for OverlayConfig {
@@ -41,6 +52,7 @@ impl Default for OverlayConfig {
         Self {
             hotkey: DEFAULT_HOTKEY.to_string(),
             position: DEFAULT_POSITION.to_string(),
+            hotkey_mode: DEFAULT_HOTKEY_MODE.to_string(),
         }
     }
 }
@@ -59,6 +71,8 @@ pub struct PersistedConfig {
     pub hotkey: String,
     #[serde(default = "default_position")]
     pub position: String,
+    #[serde(default = "default_hotkey_mode")]
+    pub hotkey_mode: String,
     #[serde(default)]
     pub dsp: DspSettings,
     #[serde(default)]
@@ -69,6 +83,8 @@ pub struct PersistedConfig {
     pub launch_at_startup: bool,
     #[serde(default)]
     pub start_hidden: bool,
+    #[serde(default = "default_true")]
+    pub dictation_auto_paste: bool,
 }
 
 impl Default for PersistedConfig {
@@ -76,11 +92,13 @@ impl Default for PersistedConfig {
         Self {
             hotkey: DEFAULT_HOTKEY.to_string(),
             position: DEFAULT_POSITION.to_string(),
+            hotkey_mode: DEFAULT_HOTKEY_MODE.to_string(),
             dsp: DspSettings::default(),
             output_device: None,
             pairing_token: None,
             launch_at_startup: false,
             start_hidden: false,
+            dictation_auto_paste: true,
         }
     }
 }
@@ -90,6 +108,7 @@ impl PersistedConfig {
         OverlayConfig {
             hotkey: self.hotkey.clone(),
             position: self.position.clone(),
+            hotkey_mode: self.hotkey_mode.clone(),
         }
     }
 
@@ -169,6 +188,34 @@ impl OverlayManager {
         let snapshot = {
             let mut cfg = self.config.write();
             cfg.output_device = output_device;
+            cfg.clone()
+        };
+        let _ = save_config_to_disk(&snapshot);
+    }
+
+    pub fn get_hotkey_mode(&self) -> String {
+        self.config.read().hotkey_mode.clone()
+    }
+
+    pub fn set_hotkey_mode(&self, raw_mode: String) -> Result<OverlayConfig, String> {
+        let mode = validate_hotkey_mode(&raw_mode)?;
+        let snapshot = {
+            let mut cfg = self.config.write();
+            cfg.hotkey_mode = mode.to_string();
+            cfg.clone()
+        };
+        save_config_to_disk(&snapshot)?;
+        Ok(snapshot.overlay_view())
+    }
+
+    pub fn get_dictation_auto_paste(&self) -> bool {
+        self.config.read().dictation_auto_paste
+    }
+
+    pub fn set_dictation_auto_paste(&self, enabled: bool) {
+        let snapshot = {
+            let mut cfg = self.config.write();
+            cfg.dictation_auto_paste = enabled;
             cfg.clone()
         };
         let _ = save_config_to_disk(&snapshot);
@@ -311,6 +358,9 @@ pub fn parse_persisted_config(raw: &str) -> Result<PersistedConfig, String> {
     if validate_position(&cfg.position).is_err() {
         cfg.position = DEFAULT_POSITION.to_string();
     }
+    if validate_hotkey_mode(&cfg.hotkey_mode).is_err() {
+        cfg.hotkey_mode = DEFAULT_HOTKEY_MODE.to_string();
+    }
     // Always start unmuted with headphone monitor off on fresh launch
     cfg.dsp.muted = false;
     cfg.dsp.monitor_enabled = false;
@@ -387,6 +437,17 @@ pub fn validate_position(pos: &str) -> Result<&'static str, String> {
         "top-center" => Ok("top-center"),
         other => Err(format!(
             "Invalid overlay position '{}' (expected 'bottom-center' or 'top-center')",
+            other
+        )),
+    }
+}
+
+pub fn validate_hotkey_mode(mode: &str) -> Result<&'static str, String> {
+    match mode.trim() {
+        "toggle" => Ok("toggle"),
+        "ptt" => Ok("ptt"),
+        other => Err(format!(
+            "Invalid hotkey mode '{}' (expected 'toggle' or 'ptt')",
             other
         )),
     }
@@ -722,6 +783,7 @@ mod tests {
         let cfg = OverlayConfig {
             hotkey: "Alt+M".to_string(),
             position: "top-center".to_string(),
+            hotkey_mode: "ptt".to_string(),
         };
         let json = serde_json::to_string(&cfg).expect("serialize");
         let decoded: OverlayConfig = serde_json::from_str(&json).expect("deserialize");

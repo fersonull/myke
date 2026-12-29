@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { PillBar } from "./components/PillBar";
 import { OverlayPopover } from "./components/OverlayPopover";
 import { ActionToast, type ActionToastState } from "./components/ActionToast";
+import { CaptionStrip } from "./components/CaptionStrip";
 import { publishTelemetry } from "./lib/telemetryStore";
 import {
   getSoundCuesEnabled,
@@ -14,8 +15,10 @@ import {
   setSoundCuesEnabled,
 } from "./lib/sounds";
 import type {
+  AsrStatus,
   AudioDeviceInfo,
   DspSettings,
+  HotkeyMode,
   OverlayConfig,
   OverlayPosition,
   OverlayToggledEvent,
@@ -26,6 +29,7 @@ import type {
   StartupConfig,
   TelemetrySnapshot,
   ToastTone,
+  TranscriptSegment,
 } from "./types";
 
 const DEFAULT_DSP: DspSettings = {
@@ -48,11 +52,22 @@ const DEFAULT_DSP: DspSettings = {
 const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
   hotkey: "CommandOrControl+Shift+M",
   position: "bottom-center",
+  hotkeyMode: "toggle",
 };
 
 const DEFAULT_STARTUP_CONFIG: StartupConfig = {
   launchAtStartup: false,
   startHidden: false,
+};
+
+const DEFAULT_ASR: AsrStatus = {
+  enabled: false,
+  activeModel: "moonshine-tiny",
+  ready: false,
+  downloading: false,
+  downloadProgress: 0,
+  error: null,
+  models: [],
 };
 
 export function App() {
@@ -71,6 +86,12 @@ export function App() {
   const [activeDevice, setActiveDevice] = useState("");
   const [overlayConfig, setOverlayConfig] = useState<OverlayConfig>(DEFAULT_OVERLAY_CONFIG);
   const [startupConfig, setStartupConfig] = useState<StartupConfig>(DEFAULT_STARTUP_CONFIG);
+  const [asr, setAsr] = useState<AsrStatus>(DEFAULT_ASR);
+  const [autoPaste, setAutoPaste] = useState(true);
+  const [caption, setCaption] = useState<{ text: string; isFinal: boolean }>({
+    text: "",
+    isFinal: false,
+  });
   const [mountedTab, setMountedTab] = useState<PopoverTab>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
@@ -90,10 +111,12 @@ export function App() {
 
   recordingHotkeyRef.current = recordingHotkey;
 
-  // Toast timers & sequence guard
+  // Toast & caption timers
   const toastIdRef = useRef(0);
   const toastHideTimerRef = useRef<number | null>(null);
   const toastUnmountTimerRef = useRef<number | null>(null);
+  const captionTimerRef = useRef<number | null>(null);
+  const mismatchToastedRef = useRef(false);
 
   // Transition guards for Web Audio studio sound cues & phone toasts (never fire on initial mount)
   const initializedRef = useRef(false);
@@ -264,16 +287,19 @@ export function App() {
 
   useEffect(() => {
     void (async () => {
-      const [p, dsp, ps, cfg, startup] = await Promise.all([
+      const [p, dsp, ps, cfg, startup, asrState, pasteEnabled] = await Promise.all([
         invoke<PairingInfo>("get_pairing_info"),
         invoke<DspSettings>("get_dsp_settings"),
         invoke<PhoneStatus>("get_phone_status"),
         invoke<OverlayConfig>("get_overlay_config").catch(() => DEFAULT_OVERLAY_CONFIG),
         invoke<StartupConfig>("get_startup_config").catch(() => DEFAULT_STARTUP_CONFIG),
+        invoke<AsrStatus>("get_asr_status").catch(() => DEFAULT_ASR),
+        invoke<boolean>("get_dictation_auto_paste").catch(() => true),
       ]);
       prevPhoneRef.current = ps;
       prevConnectedRef.current = ps.connected;
       prevEffectiveMutedRef.current = dsp.muted || ps.phoneMuted;
+      mismatchToastedRef.current = !!ps.versionMismatch;
       initializedRef.current = true;
 
       setPairing(p);
@@ -281,6 +307,8 @@ export function App() {
       setPhone(ps);
       setOverlayConfig(cfg);
       setStartupConfig(startup);
+      setAsr(asrState);
+      setAutoPaste(pasteEnabled);
       await refreshDevices();
     })();
 
@@ -294,11 +322,16 @@ export function App() {
         if (initializedRef.current && prevPhoneRef.current) {
           const prev = prevPhoneRef.current;
           if (!prev.connected && next.connected) {
+            mismatchToastedRef.current = false;
             showToast("Phone connected", "nominal");
           } else if (prev.connected && !next.connected) {
+            mismatchToastedRef.current = false;
             showToast("Phone disconnected", "neutral");
           } else if (prev.connected && next.connected) {
-            if (prev.phoneMuted !== next.phoneMuted) {
+            if (next.versionMismatch && !mismatchToastedRef.current && next.clientVersion) {
+              mismatchToastedRef.current = true;
+              showToast(`Version mismatch: phone v${next.clientVersion}`, "warn");
+            } else if (prev.phoneMuted !== next.phoneMuted) {
               showToast(next.phoneMuted ? "Muted" : "Unmuted", next.phoneMuted ? "live" : "nominal");
             } else if (prev.aec !== next.aec) {
               showToast(next.aec ? "Echo cancel on" : "Echo cancel off", next.aec ? "nominal" : "neutral");
@@ -348,6 +381,30 @@ export function App() {
           closePopover(true);
         }
       }),
+      listen<AsrStatus>("asr:status", (e) => {
+        setAsr(e.payload);
+        if (!e.payload.enabled) {
+          setCaption({ text: "", isFinal: false });
+        }
+      }),
+      listen<string>("asr:partial", (e) => {
+        const txt = (e.payload || "").trim();
+        if (!txt) return;
+        setCaption({ text: txt, isFinal: false });
+        if (captionTimerRef.current !== null) window.clearTimeout(captionTimerRef.current);
+        captionTimerRef.current = window.setTimeout(() => {
+          setCaption({ text: "", isFinal: false });
+        }, 3500);
+      }),
+      listen<TranscriptSegment>("asr:final", (e) => {
+        const txt = (e.payload?.text || "").trim();
+        if (!txt) return;
+        setCaption({ text: txt, isFinal: true });
+        if (captionTimerRef.current !== null) window.clearTimeout(captionTimerRef.current);
+        captionTimerRef.current = window.setTimeout(() => {
+          setCaption({ text: "", isFinal: false });
+        }, 3500);
+      }),
       listen("tray:toggle-mute", () => {
         setSettings((prev) => {
           const next = { ...prev, muted: !prev.muted };
@@ -362,6 +419,7 @@ export function App() {
       clearIdleTimer();
       if (toastHideTimerRef.current !== null) window.clearTimeout(toastHideTimerRef.current);
       if (toastUnmountTimerRef.current !== null) window.clearTimeout(toastUnmountTimerRef.current);
+      if (captionTimerRef.current !== null) window.clearTimeout(captionTimerRef.current);
       unlisteners.forEach((p) => p.then((fn) => fn()));
     };
   }, [clearCloseTimer, clearIdleTimer, closePopover, openOrSwitchTab, refreshDevices, showToast]);
@@ -457,6 +515,22 @@ export function App() {
     setOverlayConfig(next);
   };
 
+  const handleSetHotkeyMode = async (mode: HotkeyMode) => {
+    const next = await invoke<OverlayConfig>("set_hotkey_mode", { mode });
+    setOverlayConfig(next);
+  };
+
+  const handleToggleAsr = (enabled: boolean) => {
+    setAsr((prev) => ({ ...prev, enabled }));
+    if (!enabled) setCaption({ text: "", isFinal: false });
+    void invoke("set_asr_enabled", { enabled });
+  };
+
+  const handleToggleAutoPaste = (enabled: boolean) => {
+    setAutoPaste(enabled);
+    void invoke("set_dictation_auto_paste", { enabled });
+  };
+
   const handleUpdateStartupConfig = async (patch: Partial<StartupConfig>) => {
     const next = { ...startupConfig, ...patch };
     setStartupConfig(next);
@@ -502,10 +576,15 @@ export function App() {
       activeDevice={activeDevice}
       overlayConfig={overlayConfig}
       startupConfig={startupConfig}
+      asr={asr}
+      dictationAutoPaste={autoPaste}
       recordingHotkey={recordingHotkey}
       soundCuesEnabled={soundCues}
       onToggleSoundCues={handleToggleSoundCues}
       onUpdateStartupConfig={handleUpdateStartupConfig}
+      onSetHotkeyMode={handleSetHotkeyMode}
+      onToggleAsr={handleToggleAsr}
+      onToggleAutoPaste={handleToggleAutoPaste}
       onChangeTab={(t) => void openOrSwitchTab(t)}
       onClose={() => closePopover()}
       onTransitionEnd={() => {
@@ -566,6 +645,13 @@ export function App() {
           {popoverEl}
           {pillEl}
         </>
+      )}
+      {asr.enabled && caption.text && (
+        <CaptionStrip
+          text={caption.text}
+          isFinal={caption.isFinal}
+          placement={isTop ? "below" : "above"}
+        />
       )}
       <ActionToast toast={toast} placement={isTop ? "below" : "above"} />
     </div>

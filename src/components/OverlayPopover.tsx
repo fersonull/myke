@@ -8,8 +8,10 @@ import {
 import { BarSlider } from "./BarSlider";
 import { CustomSelect } from "./CustomSelect";
 import type {
+  AsrStatus,
   AudioDeviceInfo,
   DspSettings,
+  HotkeyMode,
   OverlayConfig,
   OverlayPosition,
   PairingInfo,
@@ -28,10 +30,15 @@ interface OverlayPopoverProps {
   activeDevice: string;
   overlayConfig: OverlayConfig;
   startupConfig: StartupConfig;
+  asr: AsrStatus;
+  dictationAutoPaste: boolean;
   recordingHotkey: boolean;
   soundCuesEnabled: boolean;
   onToggleSoundCues: () => void;
   onUpdateStartupConfig: (patch: Partial<StartupConfig>) => Promise<void>;
+  onSetHotkeyMode: (mode: HotkeyMode) => Promise<void>;
+  onToggleAsr: (enabled: boolean) => void;
+  onToggleAutoPaste: (enabled: boolean) => void;
   onChangeTab: (tab: Exclude<PopoverTab, null>) => void;
   onClose: () => void;
   onTransitionEnd?: () => void;
@@ -254,10 +261,15 @@ export function OverlayPopover({
   activeDevice,
   overlayConfig,
   startupConfig,
+  asr,
+  dictationAutoPaste,
   recordingHotkey,
   soundCuesEnabled,
   onToggleSoundCues,
   onUpdateStartupConfig,
+  onSetHotkeyMode,
+  onToggleAsr,
+  onToggleAutoPaste,
   onChangeTab,
   onClose,
   onTransitionEnd,
@@ -432,6 +444,12 @@ export function OverlayPopover({
                   <span class="control-value mono">{phone.rttMs} ms</span>
                 )}
               </div>
+
+              {phone.connected && phone.versionMismatch && phone.clientVersion && (
+                <div class="version-warn-pill">
+                  Version mismatch: Desktop v{phone.desktopVersion} / Phone v{phone.clientVersion}
+                </div>
+              )}
 
               {pairing ? (
                 <>
@@ -851,6 +869,30 @@ export function OverlayPopover({
                 </div>
 
                 <div class="control-row-inline">
+                  <span>Keybind mode</span>
+                  <div
+                    class="segmented seg-sliding"
+                    data-active={overlayConfig.hotkeyMode === "ptt" ? "1" : "0"}
+                  >
+                    <span class="seg-thumb" aria-hidden="true" />
+                    <button
+                      type="button"
+                      class={`seg-btn ${overlayConfig.hotkeyMode !== "ptt" ? "active" : ""}`}
+                      onClick={() => void onSetHotkeyMode("toggle")}
+                    >
+                      Toggle
+                    </button>
+                    <button
+                      type="button"
+                      class={`seg-btn ${overlayConfig.hotkeyMode === "ptt" ? "active" : ""}`}
+                      onClick={() => void onSetHotkeyMode("ptt")}
+                    >
+                      Push-to-talk
+                    </button>
+                  </div>
+                </div>
+
+                <div class="control-row-inline">
                   <span>Start with Windows</span>
                   <button
                     type="button"
@@ -879,6 +921,51 @@ export function OverlayPopover({
                     }
                   />
                 </div>
+              </div>
+
+              {/* Dictation (Beta) */}
+              <div class="well-group">
+                <div class="group-header">
+                  <span class="section-label">Dictation (Beta)</span>
+                  {asr.downloading && (
+                    <span class="control-value mono">
+                      {Math.round(asr.downloadProgress * 100)}%
+                    </span>
+                  )}
+                </div>
+
+                <div class="control-row-inline">
+                  <span>Offline dictation</span>
+                  <button
+                    type="button"
+                    class={`switch ${asr.enabled ? "on" : ""}`}
+                    aria-label="Offline dictation"
+                    aria-pressed={asr.enabled}
+                    onClick={() => onToggleAsr(!asr.enabled)}
+                  />
+                </div>
+
+                <div class="control-row-inline">
+                  <span>Auto-paste</span>
+                  <button
+                    type="button"
+                    class={`switch ${dictationAutoPaste ? "on" : ""}`}
+                    aria-label="Auto-paste dictated text"
+                    aria-pressed={dictationAutoPaste}
+                    onClick={() => onToggleAutoPaste(!dictationAutoPaste)}
+                  />
+                </div>
+
+                {asr.downloading && (
+                  <div class="dictation-progress" aria-label="Downloading model">
+                    <div
+                      class="dictation-progress-fill"
+                      style={{ width: `${Math.round(asr.downloadProgress * 100)}%` }}
+                    />
+                  </div>
+                )}
+
+                {asr.error && <div class="hotkey-feedback err">{asr.error}</div>}
               </div>
             </div>
           )}

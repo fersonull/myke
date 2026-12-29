@@ -69,6 +69,11 @@ enum ClientControlMsg {
         browser_ns: bool,
     },
     Rtt { ms: u32 },
+    Hello {
+        version: String,
+        #[allow(dead_code)]
+        platform: Option<String>,
+    },
     SetOverlayVisible { visible: bool },
     MoveOverlay { x: f64, y: f64 },
     SetOverlayPosition { position: String },
@@ -79,6 +84,7 @@ enum ClientControlMsg {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum ServerControlMsg {
     Pong { t: u64 },
+    Hello { version: String },
     SetMute { muted: bool },
     OverlayState { visible: bool },
     OverlayPosition { position: String, x: f64, y: f64 },
@@ -275,8 +281,8 @@ pub async fn start_https_server(state: ServerState) -> Result<()> {
     Ok(())
 }
 
-async fn serve_phone_page() -> Html<&'static str> {
-    Html(PHONE_HTML)
+async fn serve_phone_page() -> Html<String> {
+    Html(PHONE_HTML.replace("__MYKE_VERSION__", env!("CARGO_PKG_VERSION")))
 }
 
 async fn serve_manifest() -> impl IntoResponse {
@@ -319,6 +325,9 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
         status.ip = Some(peer_ip);
         status.rtt_ms = 0;
         status.phone_muted = false;
+        status.client_version = None;
+        status.desktop_version = env!("CARGO_PKG_VERSION").to_string();
+        status.version_mismatch = false;
     }
     state.audio_ingress.set_connected(true);
 
@@ -328,7 +337,11 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
     // Mark current value as seen so this task only wakes on strictly newer connections
     let _ = conn_watch_rx.borrow_and_update();
 
-    // Immediately sync current PC overlay visibility & position to the newly connected phone
+    // Immediately sync desktop version, overlay visibility, and position to the newly connected phone
+    let initial_hello_msg = serde_json::to_string(&ServerControlMsg::Hello {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    })
+    .ok();
     let initial_overlay_msg = serde_json::to_string(&ServerControlMsg::OverlayState {
         visible: state.overlay_visible.load(Ordering::Relaxed),
     })
@@ -340,6 +353,11 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
 
     let state_send = state.clone();
     let mut send_task = tokio::spawn(async move {
+        if let Some(hello_json) = initial_hello_msg {
+            if sender.send(Message::Text(hello_json.into())).await.is_err() {
+                return;
+            }
+        }
         if let Some(init_json) = initial_overlay_msg {
             if sender.send(Message::Text(init_json.into())).await.is_err() {
                 return;
@@ -429,6 +447,14 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
                                 state_recv.phone_status.write().rtt_ms = ms;
                                 state_recv.audio_ingress.set_rtt_ms(ms);
                             }
+                            ClientControlMsg::Hello { version, .. } => {
+                                let ver = version.trim().to_string();
+                                let desktop_ver = env!("CARGO_PKG_VERSION");
+                                let mut s = state_recv.phone_status.write();
+                                s.desktop_version = desktop_ver.to_string();
+                                s.version_mismatch = !ver.is_empty() && ver != desktop_ver;
+                                s.client_version = if ver.is_empty() { None } else { Some(ver) };
+                            }
                             ClientControlMsg::SetOverlayVisible { visible } => {
                                 if let Some(ref cb) = state_recv.overlay_cmd_cb {
                                     cb(PhoneOverlayCommand::SetVisible(visible));
@@ -473,6 +499,8 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
         status.connected = false;
         status.ip = None;
         status.rtt_ms = 0;
+        status.client_version = None;
+        status.version_mismatch = false;
         state.audio_ingress.set_connected(false);
     }
 }
@@ -549,6 +577,20 @@ mod tests {
         let replaced_msg = serde_json::to_string(&ServerControlMsg::SessionReplaced)
             .expect("serialize sessionReplaced");
         assert_eq!(replaced_msg, r#"{"type":"sessionReplaced"}"#);
+
+        let hello_in: ClientControlMsg =
+            serde_json::from_str(r#"{"type":"hello","version":"0.2.1","platform":"android"}"#)
+                .expect("deserialize hello");
+        assert!(matches!(
+            hello_in,
+            ClientControlMsg::Hello { version, .. } if version == "0.2.1"
+        ));
+
+        let hello_out = serde_json::to_string(&ServerControlMsg::Hello {
+            version: "0.3.0".to_string(),
+        })
+        .expect("serialize hello");
+        assert_eq!(hello_out, r#"{"type":"hello","version":"0.3.0"}"#);
     }
 
     #[test]

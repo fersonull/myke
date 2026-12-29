@@ -48,7 +48,11 @@ impl Default for DspSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_desktop_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneStatus {
     pub connected: bool,
@@ -58,6 +62,29 @@ pub struct PhoneStatus {
     pub aec: bool,
     pub agc: bool,
     pub browser_ns: bool,
+    #[serde(default)]
+    pub client_version: Option<String>,
+    #[serde(default = "default_desktop_version")]
+    pub desktop_version: String,
+    #[serde(default)]
+    pub version_mismatch: bool,
+}
+
+impl Default for PhoneStatus {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            ip: None,
+            rtt_ms: 0,
+            phone_muted: false,
+            aec: false,
+            agc: false,
+            browser_ns: false,
+            client_version: None,
+            desktop_version: default_desktop_version(),
+            version_mismatch: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

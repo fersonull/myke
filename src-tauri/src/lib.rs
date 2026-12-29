@@ -125,6 +125,22 @@ fn set_hotkey(
 }
 
 #[tauri::command]
+fn set_hotkey_mode(state: State<'_, AppState>, mode: String) -> Result<OverlayConfig, String> {
+    state.overlay.set_hotkey_mode(mode)
+}
+
+#[tauri::command]
+fn get_dictation_auto_paste(state: State<'_, AppState>) -> bool {
+    state.overlay.get_dictation_auto_paste()
+}
+
+#[tauri::command]
+fn set_dictation_auto_paste(state: State<'_, AppState>, enabled: bool) {
+    state.overlay.set_dictation_auto_paste(enabled);
+    state.asr.set_auto_paste(enabled);
+}
+
+#[tauri::command]
 fn set_overlay_position(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -268,17 +284,13 @@ pub(crate) fn set_overlay_visibility(app: &AppHandle, visible: bool, focus: bool
     );
 }
 
-fn toggle_overlay_and_mic(app: &AppHandle) {
+fn set_overlay_and_mic_state(app: &AppHandle, next_visible: bool, next_muted: bool) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
     let Some(w) = app.get_webview_window("main") else {
         return;
     };
-
-    let currently_visible = w.is_visible().unwrap_or(false);
-    let next_visible = !currently_visible;
-    let next_muted = !next_visible;
 
     if next_visible {
         let _ = w.show();
@@ -302,13 +314,32 @@ fn toggle_overlay_and_mic(app: &AppHandle) {
     );
 }
 
+fn toggle_overlay_and_mic(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let currently_visible = w.is_visible().unwrap_or(false);
+    let next_visible = !currently_visible;
+    let next_muted = !next_visible;
+    set_overlay_and_mic_state(app, next_visible, next_muted);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
+                    let mode = app
+                        .try_state::<AppState>()
+                        .map(|s| s.overlay.get_hotkey_mode())
+                        .unwrap_or_else(|| "toggle".to_string());
+                    if mode == "ptt" {
+                        match event.state() {
+                            ShortcutState::Pressed => set_overlay_and_mic_state(app, true, false),
+                            ShortcutState::Released => set_overlay_and_mic_state(app, false, true),
+                        }
+                    } else if event.state() == ShortcutState::Pressed {
                         toggle_overlay_and_mic(app);
                     }
                 })
@@ -319,9 +350,9 @@ pub fn run() {
             let _ = tray::setup_tray(&handle);
 
             let phone_muted = Arc::new(AtomicBool::new(false));
-            let (asr, asr_tx) = AsrManager::new(handle.clone());
             let overlay = OverlayManager::load();
             let persisted = overlay.get_persisted_config();
+            let (asr, asr_tx) = AsrManager::new(handle.clone(), persisted.dictation_auto_paste);
             let audio = AudioEngine::new(
                 phone_muted.clone(),
                 Some(asr_tx),
@@ -465,12 +496,15 @@ pub fn run() {
             select_asr_model,
             get_overlay_config,
             set_hotkey,
+            set_hotkey_mode,
             set_overlay_position,
             set_overlay_expanded,
             hide_overlay,
             get_startup_config,
             set_startup_config,
             setup_usb_tunnel,
+            get_dictation_auto_paste,
+            set_dictation_auto_paste,
         ])
         .run(tauri::generate_context!())
         .expect("error while running myke");

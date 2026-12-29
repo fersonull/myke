@@ -23,6 +23,9 @@ export interface PhoneStatus {
   aec: boolean;
   agc: boolean;
   browserNs: boolean;
+  clientVersion?: string | null;
+  desktopVersion?: string | null;
+  versionMismatch?: boolean;
 }
 
 export interface NetworkInterface {
@@ -60,15 +63,41 @@ export interface TelemetrySnapshot {
 }
 
 export type OverlayPosition = "bottom-center" | "top-center";
+export type HotkeyMode = "toggle" | "ptt";
 
 export interface OverlayConfig {
   hotkey: string;
   position: string;
+  hotkeyMode?: string;
 }
 
 export interface StartupConfig {
   launchAtStartup: boolean;
   startHidden: boolean;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  sizeLabel: string;
+  installed: boolean;
+}
+
+export interface AsrStatus {
+  enabled: boolean;
+  activeModel: string;
+  ready: boolean;
+  downloading: boolean;
+  downloadProgress: number;
+  error: string | null;
+  models: ModelInfo[];
+}
+
+export interface TranscriptSegment {
+  id: string;
+  timestamp: string;
+  text: string;
+  durationMs: number;
 }
 
 export interface OverlayToggledEvent {
@@ -78,7 +107,7 @@ export interface OverlayToggledEvent {
 
 export type PopoverTab = "qr" | "settings" | null;
 
-export type ToastTone = "nominal" | "live" | "neutral";
+export type ToastTone = "nominal" | "live" | "warn" | "neutral";
 
 export interface PhoneActionEvent {
   label: string;

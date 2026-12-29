@@ -28,11 +28,12 @@ enum AsrCmd {
 pub struct AsrManager {
     pub status: Arc<RwLock<AsrStatus>>,
     enabled: Arc<AtomicBool>,
+    auto_paste: Arc<AtomicBool>,
     cmd_tx: mpsc::Sender<AsrCmd>,
 }
 
 impl AsrManager {
-    pub fn new(app: AppHandle) -> (Self, SyncSender<(Vec<f32>, f32)>) {
+    pub fn new(app: AppHandle, initial_auto_paste: bool) -> (Self, SyncSender<(Vec<f32>, f32)>) {
         let default_model = "moonshine-tiny".to_string();
         let status = Arc::new(RwLock::new(AsrStatus {
             enabled: false,
@@ -44,16 +45,25 @@ impl AsrManager {
             models: list_models(),
         }));
         let enabled = Arc::new(AtomicBool::new(false));
+        let auto_paste = Arc::new(AtomicBool::new(initial_auto_paste));
         let (audio_tx, audio_rx) = mpsc::sync_channel::<(Vec<f32>, f32)>(256);
         let (cmd_tx, cmd_rx) = mpsc::channel::<AsrCmd>();
 
         let status_worker = status.clone();
         let enabled_worker = enabled.clone();
+        let auto_paste_worker = auto_paste.clone();
 
         thread::Builder::new()
             .name("myke-asr".to_string())
             .spawn(move || {
-                asr_worker_loop(app, audio_rx, cmd_rx, status_worker, enabled_worker);
+                asr_worker_loop(
+                    app,
+                    audio_rx,
+                    cmd_rx,
+                    status_worker,
+                    enabled_worker,
+                    auto_paste_worker,
+                );
             })
             .expect("spawn asr thread");
 
@@ -61,10 +71,15 @@ impl AsrManager {
             Self {
                 status,
                 enabled,
+                auto_paste,
                 cmd_tx,
             },
             audio_tx,
         )
+    }
+
+    pub fn set_auto_paste(&self, on: bool) {
+        self.auto_paste.store(on, Ordering::Relaxed);
     }
 
     pub fn get_status(&self) -> AsrStatus {
@@ -163,6 +178,7 @@ fn asr_worker_loop(
     cmd_rx: Receiver<AsrCmd>,
     status: Arc<RwLock<AsrStatus>>,
     enabled: Arc<AtomicBool>,
+    auto_paste: Arc<AtomicBool>,
 ) {
     let mut engine: Option<MoonshineEngine> = None;
     let mut speech_buf: Vec<f32> = Vec::with_capacity(MAX_UTTERANCE_SAMPLES);
@@ -253,11 +269,14 @@ fn asr_worker_loop(
                                         let seg = TranscriptSegment {
                                             id: format!("seg-{}", seg_counter),
                                             timestamp: Local::now().format("%H:%M:%S").to_string(),
-                                            text,
+                                            text: text.clone(),
                                             duration_ms: (speech_buf.len() as u64 * 1000)
                                                 / SAMPLE_RATE_16K as u64,
                                         };
                                         let _ = app.emit("asr:final", seg);
+                                        if auto_paste.load(Ordering::Relaxed) {
+                                            paste_text_to_focused_window(&text);
+                                        }
                                     }
                                 }
                             }
@@ -284,3 +303,121 @@ fn asr_worker_loop(
         }
     }
 }
+
+/// Copies dictated text (with a trailing space) to the Windows clipboard and simulates Ctrl+V
+/// via Win32 `SendInput` so spoken text types directly into whichever application has focus.
+#[cfg(target_os = "windows")]
+fn paste_text_to_focused_window(text: &str) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let formatted = format!("{} ", trimmed);
+    let wide: Vec<u16> = formatted.encode_utf16().chain(std::iter::once(0)).collect();
+
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const INPUT_KEYBOARD: u32 = 1;
+    const VK_CONTROL: u16 = 0x11;
+    const VK_V: u16 = 0x56;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    union InputUnion {
+        mi: MouseInput,
+        ki: KeybdInput,
+    }
+
+    #[repr(C)]
+    struct Input {
+        r#type: u32,
+        u: InputUnion,
+    }
+
+    extern "system" {
+        fn OpenClipboard(hwnd_new_owner: isize) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn CloseClipboard() -> i32;
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
+        fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn GlobalUnlock(h_mem: *mut std::ffi::c_void) -> i32;
+        fn GlobalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+    }
+
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return;
+        }
+        let _ = EmptyClipboard();
+        let bytes = wide.len() * std::mem::size_of::<u16>();
+        let h_mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if h_mem.is_null() {
+            let _ = CloseClipboard();
+            return;
+        }
+        let ptr = GlobalLock(h_mem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(h_mem);
+            let _ = CloseClipboard();
+            return;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(h_mem);
+        if SetClipboardData(CF_UNICODETEXT, h_mem).is_null() {
+            let _ = GlobalFree(h_mem);
+            let _ = CloseClipboard();
+            return;
+        }
+        let _ = CloseClipboard();
+
+        let mk_key = |vk: u16, flags: u32| Input {
+            r#type: INPUT_KEYBOARD,
+            u: InputUnion {
+                ki: KeybdInput {
+                    w_vk: vk,
+                    w_scan: 0,
+                    dw_flags: flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        let inputs = [
+            mk_key(VK_CONTROL, 0),
+            mk_key(VK_V, 0),
+            mk_key(VK_V, KEYEVENTF_KEYUP),
+            mk_key(VK_CONTROL, KEYEVENTF_KEYUP),
+        ];
+        let _ = SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<Input>() as i32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn paste_text_to_focused_window(_text: &str) {}
