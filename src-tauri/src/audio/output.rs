@@ -116,6 +116,29 @@ pub fn is_vb_cable_name(name: &str) -> bool {
     vb_cable_priority(name) > 0
 }
 
+/// Picks the user's real physical output device (speakers/headphones) so headphone
+/// sidetone monitoring and UI cues never route into VB-Cable.
+pub fn find_physical_output_device() -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    if let Some(default_dev) = host.default_output_device() {
+        if let Ok(name) = default_dev.name() {
+            if !is_vb_cable_name(&name) {
+                return Some(default_dev);
+            }
+        }
+    }
+    if let Ok(iter) = host.output_devices() {
+        for dev in iter {
+            if let Ok(name) = dev.name() {
+                if !is_vb_cable_name(&name) {
+                    return Some(dev);
+                }
+            }
+        }
+    }
+    host.default_output_device()
+}
+
 pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
     let host = cpal::default_host();
     let default_name = host
@@ -177,6 +200,23 @@ pub fn build_output_stream(
             .ok_or_else(|| anyhow!("No audio output device available"))?
     };
 
+    build_stream_for_device(device, consumer, test_tone)
+}
+
+pub fn build_monitor_output_stream(
+    consumer: Arc<Mutex<JitterConsumer>>,
+) -> Result<(Stream, String)> {
+    let device = find_physical_output_device()
+        .ok_or_else(|| anyhow!("No physical audio output device available for monitor"))?;
+    let silent_trigger = Arc::new(TestToneTrigger::new());
+    build_stream_for_device(device, consumer, silent_trigger)
+}
+
+fn build_stream_for_device(
+    device: cpal::Device,
+    consumer: Arc<Mutex<JitterConsumer>>,
+    test_tone: Arc<TestToneTrigger>,
+) -> Result<(Stream, String)> {
     let resolved_name = device.name().unwrap_or_else(|_| "Unknown Output".to_string());
     let supported = device.default_output_config()?;
     let sample_format = supported.sample_format();

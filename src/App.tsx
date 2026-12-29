@@ -39,6 +39,10 @@ const DEFAULT_DSP: DspSettings = {
   bufferMs: 40,
   muted: false,
   monitorEnabled: false,
+  eqWarmthDb: 0,
+  eqClarityDb: 0,
+  eqAirDb: 0,
+  preset: "natural",
 };
 
 const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
@@ -429,6 +433,10 @@ export function App() {
     await invoke("play_test_tone");
   };
 
+  const handleSetupUsbTunnel = async (): Promise<string> => {
+    return await invoke<string>("setup_usb_tunnel");
+  };
+
   const handleSelectInterface = async (ip: string) => {
     const next = await invoke<PairingInfo>("set_interface_ip", { ip });
     setPairing(next);
@@ -510,6 +518,7 @@ export function App() {
       onSelectDevice={handleSelectDevice}
       onRefreshDevices={refreshDevices}
       onTestOutput={handleTestOutput}
+      onSetupUsbTunnel={handleSetupUsbTunnel}
       onUpdateSettings={updateSettings}
       onSetRecordingHotkey={setRecordingHotkey}
       onSetHotkey={handleSetHotkey}

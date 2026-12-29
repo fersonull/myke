@@ -168,6 +168,76 @@ fn set_startup_config(
         .set_startup_config(launch_at_startup, start_hidden)
 }
 
+fn resolve_adb_path() -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = std::process::Command::new("where")
+            .arg("adb")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                if let Some(first) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                    let trimmed = first.trim();
+                    if !trimmed.is_empty() {
+                        return std::path::PathBuf::from(trimmed);
+                    }
+                }
+            }
+        }
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let sdk_adb = std::path::PathBuf::from(local_app_data)
+                .join("Android")
+                .join("Sdk")
+                .join("platform-tools")
+                .join("adb.exe");
+            if sdk_adb.exists() {
+                return sdk_adb;
+            }
+        }
+    }
+    std::path::PathBuf::from("adb")
+}
+
+#[tauri::command]
+fn setup_usb_tunnel() -> Result<String, String> {
+    let adb = resolve_adb_path();
+    let mut cmd = std::process::Command::new(&adb);
+    cmd.args(["reverse", "tcp:8443", "tcp:8443"]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = cmd.output().map_err(|_| {
+        "ADB not found — install Android Platform Tools or connect via Wi-Fi".to_string()
+    })?;
+
+    if output.status.success() {
+        return Ok("USB tunnel active (127.0.0.1:8443)".to_string());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() { stderr } else { stdout };
+    let lower = detail.to_lowercase();
+    if lower.contains("no devices") || lower.contains("not found") {
+        Err("No Android USB device found — enable USB debugging and reconnect".to_string())
+    } else if lower.contains("unauthorized") {
+        Err("Phone unauthorized — tap Allow USB debugging on your phone".to_string())
+    } else if lower.contains("offline") {
+        Err("USB device offline — unplug and reconnect your phone".to_string())
+    } else if detail.is_empty() {
+        Err("Failed to create ADB USB tunnel".to_string())
+    } else {
+        Err(detail)
+    }
+}
+
 /// Shows or hides the desktop overlay without modifying mic mute state,
 /// re-anchoring & restoring always-on-top when shown, broadcasting `overlayState`
 /// to the connected phone, and emitting `overlay:toggled` to the desktop UI.
@@ -400,6 +470,7 @@ pub fn run() {
             hide_overlay,
             get_startup_config,
             set_startup_config,
+            setup_usb_tunnel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running myke");

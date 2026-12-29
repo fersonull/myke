@@ -1097,7 +1097,12 @@ export function App() {
       </div>
 
       {scannerOpen && (
-        <QrScanner onScanned={handleQrScanned} onClose={() => setScannerOpen(false)} />
+        <QrScanner
+          savedToken={target?.token}
+          savedPort={target?.port}
+          onScanned={handleQrScanned}
+          onClose={() => setScannerOpen(false)}
+        />
       )}
     </div>
   );

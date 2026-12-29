@@ -794,6 +794,23 @@ main {
   cursor: pointer;
 }
 
+.scanner-usb-btn {
+  width: 100%;
+  height: 38px;
+  border-radius: 999px;
+  background: rgba(27, 30, 35, 0.92);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.scanner-usb-btn:active {
+  transform: scale(0.98);
+}
+
 .scanner-manual-err {
   width: 100%;
   font-size: 11.5px;

@@ -36,11 +36,13 @@ export function parsePairingUrl(raw: string): PairingTarget | null {
 }
 
 interface QrScannerProps {
+  savedToken?: string;
+  savedPort?: number;
   onScanned: (target: PairingTarget) => void;
   onClose: () => void;
 }
 
-export function QrScanner({ onScanned, onClose }: QrScannerProps) {
+export function QrScanner({ savedToken, savedPort, onScanned, onClose }: QrScannerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [camError, setCamError] = useState<string | null>(null);
@@ -143,6 +145,23 @@ export function QrScanner({ onScanned, onClose }: QrScannerProps) {
     onScanned(parsed);
   };
 
+  const handleUsbConnect = () => {
+    const fromManual = parsePairingUrl(manualUrl);
+    const token = fromManual?.token || savedToken || "";
+    const port = fromManual?.port || savedPort || 8443;
+    if (!token) {
+      setManualError("Scan desktop QR once first to save your pairing token.");
+      return;
+    }
+    setManualError(null);
+    onScanned({
+      host: "127.0.0.1",
+      port,
+      token,
+      protocol: "wss",
+    });
+  };
+
   return (
     <div class="scanner-overlay" role="dialog" aria-modal="true" aria-label="Scan desktop QR code">
       <video ref={videoRef} class="scanner-video" playsInline muted />
@@ -188,6 +207,13 @@ export function QrScanner({ onScanned, onClose }: QrScannerProps) {
           />
           <button type="submit" class="scanner-connect-btn">
             Connect
+          </button>
+          <button
+            type="button"
+            class="scanner-usb-btn"
+            onClick={handleUsbConnect}
+          >
+            Connect over USB (127.0.0.1)
           </button>
           {manualError && <div class="scanner-manual-err">{manualError}</div>}
         </form>

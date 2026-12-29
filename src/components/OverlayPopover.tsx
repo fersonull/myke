@@ -40,6 +40,7 @@ interface OverlayPopoverProps {
   onSelectDevice: (name: string) => void;
   onRefreshDevices: () => Promise<void>;
   onTestOutput: () => Promise<void>;
+  onSetupUsbTunnel: () => Promise<string>;
   onUpdateSettings: (patch: Partial<DspSettings>) => void;
   onSetRecordingHotkey: (recording: boolean) => void;
   onSetHotkey: (hotkey: string) => Promise<void>;
@@ -141,6 +142,55 @@ function LinkHealth({ connected }: { connected: boolean }) {
   );
 }
 
+const VOICE_PRESETS: Record<
+  "natural" | "broadcast" | "noisy",
+  Partial<DspSettings>
+> = {
+  natural: {
+    preset: "natural",
+    gainDb: 0,
+    hpfHz: 80,
+    denoiseEnabled: true,
+    denoiseMix: 0.6,
+    gateEnabled: true,
+    gateThresholdDb: -45,
+    eqWarmthDb: 0,
+    eqClarityDb: 0,
+    eqAirDb: 0,
+    limiterEnabled: true,
+  },
+  broadcast: {
+    preset: "broadcast",
+    gainDb: 4,
+    hpfHz: 80,
+    denoiseEnabled: true,
+    denoiseMix: 0.85,
+    gateEnabled: true,
+    gateThresholdDb: -42,
+    eqWarmthDb: 3,
+    eqClarityDb: 2,
+    eqAirDb: 1.5,
+    limiterEnabled: true,
+  },
+  noisy: {
+    preset: "noisy",
+    gainDb: 2,
+    hpfHz: 120,
+    denoiseEnabled: true,
+    denoiseMix: 1.0,
+    gateEnabled: true,
+    gateThresholdDb: -34,
+    eqWarmthDb: 0,
+    eqClarityDb: 1.5,
+    eqAirDb: 0,
+    limiterEnabled: true,
+  },
+};
+
+function fmtSignedDb(val: number): string {
+  return `${val >= 0 ? `+${val.toFixed(1)}` : val.toFixed(1)} dB`;
+}
+
 function formatHotkeyDisplay(hotkey: string): string {
   return hotkey
     .replace(/CommandOrControl/gi, "Ctrl")
@@ -216,6 +266,7 @@ export function OverlayPopover({
   onSelectDevice,
   onRefreshDevices,
   onTestOutput,
+  onSetupUsbTunnel,
   onUpdateSettings,
   onSetRecordingHotkey,
   onSetHotkey,
@@ -223,8 +274,32 @@ export function OverlayPopover({
 }: OverlayPopoverProps) {
   const [urlCopied, setUrlCopied] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [usbBusy, setUsbBusy] = useState(false);
+  const [usbStatus, setUsbStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [showVbHelp, setShowVbHelp] = useState(false);
   const [hotkeyStatus, setHotkeyStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const updateDspManual = (patch: Partial<DspSettings>) => {
+    onUpdateSettings({ ...patch, preset: "custom" });
+  };
+
+  const handleUsbTunnel = async () => {
+    if (usbBusy) return;
+    setUsbBusy(true);
+    setUsbStatus(null);
+    try {
+      await onSetupUsbTunnel();
+      setUsbStatus({ kind: "ok", text: "USB ready" });
+      setTimeout(() => setUsbStatus(null), 3200);
+    } catch (err) {
+      setUsbStatus({
+        kind: "err",
+        text: typeof err === "string" ? err : err instanceof Error ? err.message : "USB setup failed",
+      });
+    } finally {
+      setUsbBusy(false);
+    }
+  };
 
   const hasVbCable = devices.some((d) => d.isVbCable);
 
@@ -393,7 +468,7 @@ export function OverlayPopover({
                           <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                         </svg>
                       )}
-                      <span>{urlCopied ? "Copied" : "Copy URL"}</span>
+                      <span>{urlCopied ? "Copied" : "Copy"}</span>
                     </button>
 
                     <button
@@ -405,9 +480,30 @@ export function OverlayPopover({
                         <path d="M21 12a9 9 0 1 1-2.64-6.36" />
                         <polyline points="21 3 21 9 15 9" />
                       </svg>
-                      <span>New token</span>
+                      <span>Token</span>
+                    </button>
+
+                    <button
+                      class={`btn btn-action ${usbStatus?.kind === "ok" ? "copied" : ""}`}
+                      type="button"
+                      disabled={usbBusy}
+                      onClick={() => void handleUsbTunnel()}
+                      title="Forward desktop port over Android ADB USB"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="10" cy="7" r="1.5" />
+                        <circle cx="4" cy="20" r="1.5" />
+                        <path d="M4.7 18.7 18.5 5" />
+                        <path d="M15 5h3.5v3.5" />
+                        <path d="M9.5 14l5.5 1.5L17.5 13" />
+                        <rect x="17" y="11" width="3" height="3" rx="0.6" />
+                      </svg>
+                      <span>{usbBusy ? "USB…" : "USB"}</span>
                     </button>
                   </div>
+                  {usbStatus && (
+                    <div class={`usb-feedback ${usbStatus.kind}`}>{usbStatus.text}</div>
+                  )}
                 </>
               ) : (
                 <div class="qr-loading">Starting server…</div>
@@ -415,6 +511,36 @@ export function OverlayPopover({
             </div>
           ) : (
             <div key="tab-settings" class="tab-content settings-view">
+              {/* One-Tap Voice Presets */}
+              <div class="preset-strip" role="group" aria-label="Voice presets">
+                {(
+                  [
+                    ["natural", "Natural"],
+                    ["broadcast", "Broadcast"],
+                    ["noisy", "Noisy Room"],
+                    ["custom", "Custom"],
+                  ] as const
+                ).map(([id, label]) => {
+                  const active = (settings.preset || "natural") === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      class={`preset-btn ${active ? "active" : ""}`}
+                      onClick={() => {
+                        if (id === "custom") {
+                          onUpdateSettings({ preset: "custom" });
+                        } else {
+                          onUpdateSettings(VOICE_PRESETS[id]);
+                        }
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Connection Latency & Health Strip */}
               <LinkHealth connected={phone.connected} />
 
@@ -451,6 +577,22 @@ export function OverlayPopover({
                   </button>
                 </div>
 
+                <div class="control-row-inline">
+                  <div class="control-stack">
+                    <span>Monitor</span>
+                    <span class="control-sub">Hear yourself in headphones</span>
+                  </div>
+                  <button
+                    type="button"
+                    class={`switch ${settings.monitorEnabled ? "on" : ""}`}
+                    aria-label="Headphone monitor"
+                    aria-pressed={settings.monitorEnabled}
+                    onClick={() =>
+                      onUpdateSettings({ monitorEnabled: !settings.monitorEnabled })
+                    }
+                  />
+                </div>
+
                 {showVbHelp && !hasVbCable && (
                   <div class="vb-guide">
                     <div>
@@ -480,13 +622,13 @@ export function OverlayPopover({
 
                 <BarSlider
                   label="Input gain"
-                  valueText={`${settings.gainDb >= 0 ? `+${settings.gainDb.toFixed(1)}` : settings.gainDb.toFixed(1)} dB`}
+                  valueText={fmtSignedDb(settings.gainDb)}
                   value={settings.gainDb}
                   min={-24}
                   max={24}
                   step={0.5}
                   defaultValue={0}
-                  onChange={(gainDb) => onUpdateSettings({ gainDb })}
+                  onChange={(gainDb) => updateDspManual({ gainDb })}
                 />
 
                 <div class="control-row-inline">
@@ -497,7 +639,7 @@ export function OverlayPopover({
                         key={hz}
                         type="button"
                         class={`seg-btn mono ${settings.hpfHz === hz ? "active" : ""}`}
-                        onClick={() => onUpdateSettings({ hpfHz: hz })}
+                        onClick={() => updateDspManual({ hpfHz: hz })}
                       >
                         {hz === 0 ? "Off" : `${hz} Hz`}
                       </button>
@@ -514,7 +656,7 @@ export function OverlayPopover({
                       aria-label="RNNoise denoise"
                       aria-pressed={settings.denoiseEnabled}
                       onClick={() =>
-                        onUpdateSettings({ denoiseEnabled: !settings.denoiseEnabled })
+                        updateDspManual({ denoiseEnabled: !settings.denoiseEnabled })
                       }
                     />
                   </div>
@@ -528,7 +670,7 @@ export function OverlayPopover({
                       step={0.05}
                       defaultValue={0.85}
                       accent="nominal"
-                      onChange={(denoiseMix) => onUpdateSettings({ denoiseMix })}
+                      onChange={(denoiseMix) => updateDspManual({ denoiseMix })}
                     />
                   )}
                 </div>
@@ -545,7 +687,7 @@ export function OverlayPopover({
                       aria-label="Noise gate"
                       aria-pressed={settings.gateEnabled}
                       onClick={() =>
-                        onUpdateSettings({ gateEnabled: !settings.gateEnabled })
+                        updateDspManual({ gateEnabled: !settings.gateEnabled })
                       }
                     />
                   </div>
@@ -559,7 +701,7 @@ export function OverlayPopover({
                       step={1}
                       defaultValue={-42}
                       accent="nominal"
-                      onChange={(gateThresholdDb) => onUpdateSettings({ gateThresholdDb })}
+                      onChange={(gateThresholdDb) => updateDspManual({ gateThresholdDb })}
                     />
                   )}
                 </div>
@@ -572,7 +714,7 @@ export function OverlayPopover({
                     aria-label="Voice limiter"
                     aria-pressed={settings.limiterEnabled}
                     onClick={() =>
-                      onUpdateSettings({ limiterEnabled: !settings.limiterEnabled })
+                      updateDspManual({ limiterEnabled: !settings.limiterEnabled })
                     }
                   />
                 </div>
@@ -592,6 +734,46 @@ export function OverlayPopover({
                     ))}
                   </div>
                 </div>
+              </div>
+
+              {/* 3-Band Voice EQ */}
+              <div class="well-group">
+                <div class="group-header">
+                  <span class="section-label">Voice EQ</span>
+                </div>
+
+                <BarSlider
+                  label="Warmth"
+                  valueText={fmtSignedDb(settings.eqWarmthDb ?? 0)}
+                  value={settings.eqWarmthDb ?? 0}
+                  min={-6}
+                  max={6}
+                  step={0.5}
+                  defaultValue={0}
+                  onChange={(eqWarmthDb) => updateDspManual({ eqWarmthDb })}
+                />
+
+                <BarSlider
+                  label="Clarity"
+                  valueText={fmtSignedDb(settings.eqClarityDb ?? 0)}
+                  value={settings.eqClarityDb ?? 0}
+                  min={-6}
+                  max={6}
+                  step={0.5}
+                  defaultValue={0}
+                  onChange={(eqClarityDb) => updateDspManual({ eqClarityDb })}
+                />
+
+                <BarSlider
+                  label="Air"
+                  valueText={fmtSignedDb(settings.eqAirDb ?? 0)}
+                  value={settings.eqAirDb ?? 0}
+                  min={-6}
+                  max={6}
+                  step={0.5}
+                  defaultValue={0}
+                  onChange={(eqAirDb) => updateDspManual({ eqAirDb })}
+                />
               </div>
 
               {/* Overlay, Keybind & Sound Cues */}

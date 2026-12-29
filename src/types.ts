@@ -9,6 +9,10 @@ export interface DspSettings {
   bufferMs: number;
   muted: boolean;
   monitorEnabled: boolean;
+  eqWarmthDb: number;
+  eqClarityDb: number;
+  eqAirDb: number;
+  preset: string;
 }
 
 export interface PhoneStatus {

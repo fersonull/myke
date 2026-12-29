@@ -18,6 +18,7 @@ use std::time::Duration;
 
 enum OutputCmd {
     SelectDevice(Option<String>, SyncSender<String>),
+    SetMonitor(bool),
 }
 
 #[derive(Clone)]
@@ -69,6 +70,7 @@ impl AudioEngine {
         initial_device: Option<String>,
     ) -> Self {
         initial_settings.muted = false;
+        initial_settings.monitor_enabled = false;
         let initial_buf_ms = initial_settings.buffer_ms.clamp(20, 120);
         let settings = Arc::new(RwLock::new(initial_settings));
         let connected = Arc::new(AtomicBool::new(false));
@@ -93,19 +95,24 @@ impl AudioEngine {
             create_jitter_buffer(initial_buf_ms);
         let shared_cons = Arc::new(Mutex::new(jitter_cons));
 
+        let (mut mon_prod, mon_cons, _, _) = create_jitter_buffer(20);
+        let shared_mon_cons = Arc::new(Mutex::new(mon_cons));
+
         let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(128);
         let (output_cmd_tx, output_cmd_rx) = mpsc::channel::<OutputCmd>();
         let test_tone = Arc::new(TestToneTrigger::new());
         let (init_tx, init_rx) = mpsc::sync_channel::<()>(1);
 
-        // 1. Dedicated thread holding the !Send cpal::Stream on Windows WASAPI
+        // 1. Dedicated thread holding the !Send cpal::Stream(s) on Windows WASAPI
         let active_dev_clone = active_device.clone();
         let cons_for_out = shared_cons.clone();
+        let mon_cons_for_out = shared_mon_cons.clone();
         let tone_for_out = test_tone.clone();
         thread::Builder::new()
             .name("myke-wasapi".to_string())
             .spawn(move || {
                 let mut _current_stream: Option<cpal::Stream> = None;
+                let mut _monitor_stream: Option<cpal::Stream> = None;
                 let init_stream = |target: Option<String>,
                                    cons: &Arc<Mutex<JitterConsumer>>,
                                    tone: &Arc<TestToneTrigger>,
@@ -148,6 +155,25 @@ impl AudioEngine {
                             _current_stream = stream;
                             let _ = reply.send(resolved);
                         }
+                        OutputCmd::SetMonitor(enabled) => {
+                            if enabled {
+                                if _monitor_stream.is_none() {
+                                    match output::build_monitor_output_stream(
+                                        mon_cons_for_out.clone(),
+                                    ) {
+                                        Ok((stream, _name)) => {
+                                            _monitor_stream = Some(stream);
+                                        }
+                                        Err(e) => {
+                                            eprintln!("Failed to open monitor output: {}", e);
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Drop secondary stream immediately so no idle handle remains open
+                                _monitor_stream = None;
+                            }
+                        }
                     }
                 }
             })
@@ -185,6 +211,11 @@ impl AudioEngine {
 
                                 // Push to WASAPI jitter buffer
                                 jitter_prod.push_samples(&frame);
+
+                                // Feed optional headphone sidetone monitor mix only when enabled
+                                if cfg.monitor_enabled {
+                                    mon_prod.push_samples(&frame);
+                                }
 
                                 // 3:1 anti-aliased downsample (48kHz -> 16kHz = 160 samples) for ASR
                                 if let Some(ref tx) = asr_audio_tx {
@@ -260,7 +291,20 @@ impl AudioEngine {
     pub fn update_settings(&self, next: DspSettings) {
         self.target_buffer_ms
             .store(next.buffer_ms.clamp(20, 120), Ordering::Relaxed);
-        *self.settings.write() = next;
+        let monitor_changed = {
+            let mut guard = self.settings.write();
+            let prev_mon = guard.monitor_enabled;
+            let next_mon = next.monitor_enabled;
+            *guard = next;
+            if prev_mon != next_mon {
+                Some(next_mon)
+            } else {
+                None
+            }
+        };
+        if let Some(enabled) = monitor_changed {
+            let _ = self.output_cmd_tx.send(OutputCmd::SetMonitor(enabled));
+        }
     }
 
     pub fn list_devices(&self) -> Vec<AudioDeviceInfo> {

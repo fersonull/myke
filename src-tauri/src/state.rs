@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+fn default_preset() -> String {
+    "natural".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DspSettings {
@@ -13,6 +17,14 @@ pub struct DspSettings {
     pub buffer_ms: u32,
     pub muted: bool,
     pub monitor_enabled: bool,
+    #[serde(default)]
+    pub eq_warmth_db: f32,
+    #[serde(default)]
+    pub eq_clarity_db: f32,
+    #[serde(default)]
+    pub eq_air_db: f32,
+    #[serde(default = "default_preset")]
+    pub preset: String,
 }
 
 impl Default for DspSettings {
@@ -28,6 +40,10 @@ impl Default for DspSettings {
             buffer_ms: 40,
             muted: false,
             monitor_enabled: false,
+            eq_warmth_db: 0.0,
+            eq_clarity_db: 0.0,
+            eq_air_db: 0.0,
+            preset: default_preset(),
         }
     }
 }

@@ -153,8 +153,10 @@ impl OverlayManager {
     }
 
     pub fn save_dsp(&self, mut dsp: DspSettings) {
-        // Never persist muted=true so rebooting doesn't leave the mic silently muted
+        // Never persist muted=true or monitor_enabled=true so rebooting doesn't leave
+        // the mic silently muted or cause surprise speaker feedback
         dsp.muted = false;
+        dsp.monitor_enabled = false;
         let snapshot = {
             let mut cfg = self.config.write();
             cfg.dsp = dsp;
@@ -309,8 +311,9 @@ pub fn parse_persisted_config(raw: &str) -> Result<PersistedConfig, String> {
     if validate_position(&cfg.position).is_err() {
         cfg.position = DEFAULT_POSITION.to_string();
     }
-    // Always start unmuted on fresh launch
+    // Always start unmuted with headphone monitor off on fresh launch
     cfg.dsp.muted = false;
+    cfg.dsp.monitor_enabled = false;
     Ok(cfg)
 }
 

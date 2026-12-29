@@ -87,11 +87,140 @@ impl BiquadHpf {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EqBandKind {
+    LowShelf,
+    Peaking,
+    HighShelf,
+}
+
+/// Zero-allocation Audio EQ Cookbook 2nd-order biquad filter (Transposed Direct Form II).
+#[derive(Debug, Clone)]
+struct BiquadEq {
+    kind: EqBandKind,
+    freq_hz: f32,
+    q_or_slope: f32,
+    gain_db: f32,
+    bypass: bool,
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl BiquadEq {
+    fn new(kind: EqBandKind, freq_hz: f32, q_or_slope: f32) -> Self {
+        Self {
+            kind,
+            freq_hz,
+            q_or_slope,
+            gain_db: 0.0,
+            bypass: true,
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn set_gain_db(&mut self, raw_gain_db: f32) {
+        let clamped = raw_gain_db.clamp(-6.0, 6.0);
+        if (clamped - self.gain_db).abs() < 1e-4 {
+            return;
+        }
+        self.gain_db = clamped;
+        if clamped.abs() < 0.05 {
+            self.bypass = true;
+            self.b0 = 1.0;
+            self.b1 = 0.0;
+            self.b2 = 0.0;
+            self.a1 = 0.0;
+            self.a2 = 0.0;
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            return;
+        }
+        self.bypass = false;
+
+        let a = 10.0_f32.powf(clamped / 40.0);
+        let w0 = 2.0 * PI * self.freq_hz / SAMPLE_RATE;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+
+        let (b0, b1, b2, a0, a1, a2) = match self.kind {
+            EqBandKind::LowShelf => {
+                let s = self.q_or_slope;
+                let alpha = (sin_w0 * 0.5) * ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).max(0.0).sqrt();
+                let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+                (
+                    a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha),
+                    2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0),
+                    a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha),
+                    (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha,
+                    -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0),
+                    (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
+                )
+            }
+            EqBandKind::Peaking => {
+                let q = self.q_or_slope;
+                let alpha = sin_w0 / (2.0 * q);
+                (
+                    1.0 + alpha * a,
+                    -2.0 * cos_w0,
+                    1.0 - alpha * a,
+                    1.0 + alpha / a,
+                    -2.0 * cos_w0,
+                    1.0 - alpha / a,
+                )
+            }
+            EqBandKind::HighShelf => {
+                let s = self.q_or_slope;
+                let alpha = (sin_w0 * 0.5) * ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).max(0.0).sqrt();
+                let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+                (
+                    a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha),
+                    -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0),
+                    a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha),
+                    (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha,
+                    2.0 * ((a - 1.0) - (a + 1.0) * cos_w0),
+                    (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
+                )
+            }
+        };
+
+        self.b0 = b0 / a0;
+        self.b1 = b1 / a0;
+        self.b2 = b2 / a0;
+        self.a1 = a1 / a0;
+        self.a2 = a2 / a0;
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        if self.bypass {
+            return x;
+        }
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
 pub struct DspChain {
     hpf: BiquadHpf,
     denoiser: Box<DenoiseState<'static>>,
     rnnoise_in: [f32; FRAME_SIZE],
     rnnoise_out: [f32; FRAME_SIZE],
+    eq_warmth: BiquadEq,
+    eq_clarity: BiquadEq,
+    eq_air: BiquadEq,
     current_gain: f32,
     gate_gain: f32,
     gate_open: bool,
@@ -106,6 +235,9 @@ impl DspChain {
             denoiser: DenoiseState::new(),
             rnnoise_in: [0.0; FRAME_SIZE],
             rnnoise_out: [0.0; FRAME_SIZE],
+            eq_warmth: BiquadEq::new(EqBandKind::LowShelf, 120.0, 0.707),
+            eq_clarity: BiquadEq::new(EqBandKind::Peaking, 3_000.0, 1.0),
+            eq_air: BiquadEq::new(EqBandKind::HighShelf, 10_000.0, 0.707),
             current_gain: 1.0,
             gate_gain: 1.0,
             gate_open: false,
@@ -154,6 +286,20 @@ impl DspChain {
             for i in 0..FRAME_SIZE {
                 let clean = self.rnnoise_out[i] / 32768.0;
                 frame[i] = frame[i] * dry + clean * wet;
+            }
+        }
+
+        // 3.5. 3-Band Studio Voice EQ (Warmth 120Hz LowShelf, Clarity 3kHz Peaking, Air 10kHz HighShelf)
+        self.eq_warmth.set_gain_db(settings.eq_warmth_db);
+        self.eq_clarity.set_gain_db(settings.eq_clarity_db);
+        self.eq_air.set_gain_db(settings.eq_air_db);
+        if !self.eq_warmth.bypass || !self.eq_clarity.bypass || !self.eq_air.bypass {
+            for s in frame.iter_mut() {
+                let mut x = *s;
+                x = self.eq_warmth.process(x);
+                x = self.eq_clarity.process(x);
+                x = self.eq_air.process(x);
+                *s = x;
             }
         }
 
@@ -335,5 +481,68 @@ mod tests {
         let mut loud = [0.2_f32; FRAME_SIZE];
         let m2 = dsp.process_frame(&mut loud, &settings, false);
         assert!(m2.gate_open);
+    }
+
+    fn measure_sine_gain_db(eq: &mut BiquadEq, freq_hz: f32) -> f32 {
+        let mut in_sq = 0.0_f32;
+        let mut out_sq = 0.0_f32;
+        let total = 4800; // 100 ms
+        let settle = 2400; // discard first 50 ms transient
+        for i in 0..total {
+            let x = (2.0 * PI * freq_hz * i as f32 / SAMPLE_RATE).sin() * 0.25;
+            let y = eq.process(x);
+            if i >= settle {
+                in_sq += x * x;
+                out_sq += y * y;
+            }
+        }
+        10.0 * (out_sq / in_sq).log10()
+    }
+
+    #[test]
+    fn eq_low_shelf_boosts_100hz() {
+        let mut eq = BiquadEq::new(EqBandKind::LowShelf, 120.0, 0.707);
+        eq.set_gain_db(6.0);
+        let gain_100 = measure_sine_gain_db(&mut eq, 100.0);
+        assert!(
+            gain_100 > 3.5 && gain_100 < 6.5,
+            "expected LowShelf @ 120Hz (+6dB) to boost 100Hz, got {:.2} dB",
+            gain_100
+        );
+    }
+
+    #[test]
+    fn eq_peaking_boosts_3khz() {
+        let mut eq = BiquadEq::new(EqBandKind::Peaking, 3_000.0, 1.0);
+        eq.set_gain_db(6.0);
+        let gain_3k = measure_sine_gain_db(&mut eq, 3_000.0);
+        assert!(
+            (gain_3k - 6.0).abs() < 0.35,
+            "expected Peaking @ 3kHz (+6dB) to boost 3kHz by ~6 dB, got {:.2} dB",
+            gain_3k
+        );
+    }
+
+    #[test]
+    fn eq_high_shelf_boosts_10khz() {
+        let mut eq = BiquadEq::new(EqBandKind::HighShelf, 10_000.0, 0.707);
+        eq.set_gain_db(6.0);
+        let gain_10k = measure_sine_gain_db(&mut eq, 10_000.0);
+        assert!(
+            gain_10k > 2.5 && gain_10k < 6.5,
+            "expected HighShelf @ 10kHz (+6dB) to boost 10kHz, got {:.2} dB",
+            gain_10k
+        );
+    }
+
+    #[test]
+    fn eq_zero_db_is_unity_passthrough() {
+        let mut eq = BiquadEq::new(EqBandKind::Peaking, 3_000.0, 1.0);
+        eq.set_gain_db(0.0);
+        assert!(eq.bypass);
+        for i in 0..64 {
+            let x = (i as f32 * 0.13).sin();
+            assert_eq!(eq.process(x), x);
+        }
     }
 }

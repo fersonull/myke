@@ -1,5 +1,5 @@
-use crate::audio::output::is_vb_cable_name;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use crate::audio::output::find_physical_output_device;
+use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -158,31 +158,8 @@ pub fn synthesize_cue(kind: CueKind, sample_rate: u32) -> Vec<f32> {
     buf
 }
 
-/// Picks the user's real physical output device (speakers/headphones) so UI cues
-/// are always audible and never leak into Discord/Zoom over VB-Cable.
-fn pick_physical_output_device() -> Option<cpal::Device> {
-    let host = cpal::default_host();
-    if let Some(default_dev) = host.default_output_device() {
-        if let Ok(name) = default_dev.name() {
-            if !is_vb_cable_name(&name) {
-                return Some(default_dev);
-            }
-        }
-    }
-    if let Ok(iter) = host.output_devices() {
-        for dev in iter {
-            if let Ok(name) = dev.name() {
-                if !is_vb_cable_name(&name) {
-                    return Some(dev);
-                }
-            }
-        }
-    }
-    host.default_output_device()
-}
-
 fn play_cue_blocking(kind: CueKind) {
-    let Some(device) = pick_physical_output_device() else {
+    let Some(device) = find_physical_output_device() else {
         return;
     };
     let Ok(supported) = device.default_output_config() else {
