@@ -1,4 +1,5 @@
 pub mod tls;
+pub mod webrtc;
 
 use crate::audio::AudioIngress;
 use crate::state::{NetworkInterface, PairingInfo, PhoneStatus};
@@ -78,6 +79,7 @@ enum ClientControlMsg {
     MoveOverlay { x: f64, y: f64 },
     SetOverlayPosition { position: String },
     SetOverlayTab { tab: String },
+    RtcOffer { sdp: String },
 }
 
 #[derive(Serialize)]
@@ -90,6 +92,7 @@ enum ServerControlMsg {
     OverlayPosition { position: String, x: f64, y: f64 },
     SessionRevoked,
     SessionReplaced,
+    RtcAnswer { sdp: String },
 }
 
 pub fn generate_token() -> String {
@@ -479,6 +482,34 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
                                     cb(PhoneOverlayCommand::SetTab(tab));
                                 }
                             }
+                            ClientControlMsg::RtcOffer { sdp } => {
+                                let mut lan_ips: Vec<String> = list_lan_interfaces()
+                                    .into_iter()
+                                    .map(|i| i.ip)
+                                    .collect();
+                                let selected = state_recv.selected_ip.read().clone();
+                                if !selected.is_empty() && !lan_ips.contains(&selected) {
+                                    lan_ips.insert(0, selected);
+                                }
+                                match webrtc::start_webrtc_session(
+                                    &sdp,
+                                    &lan_ips,
+                                    state_recv.audio_ingress.clone(),
+                                    state_recv.active_conn_id.clone(),
+                                    conn_id,
+                                ) {
+                                    Ok(answer_sdp) => {
+                                        if let Ok(json) = serde_json::to_string(
+                                            &ServerControlMsg::RtcAnswer { sdp: answer_sdp },
+                                        ) {
+                                            let _ = state_recv.control_tx.send(json);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        eprintln!("WebRTC offer failed (falling back to WS PCM): {}", e);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -591,6 +622,20 @@ mod tests {
         })
         .expect("serialize hello");
         assert_eq!(hello_out, r#"{"type":"hello","version":"0.3.0"}"#);
+
+        let rtc_offer: ClientControlMsg =
+            serde_json::from_str(r#"{"type":"rtcOffer","sdp":"v=0\r\n"}"#)
+                .expect("deserialize rtcOffer");
+        assert!(matches!(
+            rtc_offer,
+            ClientControlMsg::RtcOffer { sdp } if sdp == "v=0\r\n"
+        ));
+
+        let rtc_answer = serde_json::to_string(&ServerControlMsg::RtcAnswer {
+            sdp: "v=0\r\n".to_string(),
+        })
+        .expect("serialize rtcAnswer");
+        assert_eq!(rtc_answer, r#"{"type":"rtcAnswer","sdp":"v=0\r\n"}"#);
     }
 
     #[test]

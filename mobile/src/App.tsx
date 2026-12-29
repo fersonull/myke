@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { AudioCapture } from "./lib/audioCapture";
+import { WebRtcSender } from "./lib/webrtcSender";
 import { MykeWsClient } from "./lib/wsClient";
 import { QrScanner, type PairingTarget } from "./components/QrScanner";
 
@@ -69,9 +70,10 @@ export function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusOverride, setStatusOverride] = useState<string | null>(null);
 
-  const [aec, setAec] = useState(true);
+  const [aec, setAec] = useState(false);
   const [agc, setAgc] = useState(false);
   const [browserNs, setBrowserNs] = useState(false);
+  const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
   const [overlayVisible, setOverlayVisible] = useState(true);
   const [overlayPosition, setOverlayPosition] = useState<"top-center" | "bottom-center">(
     "bottom-center"
@@ -93,6 +95,8 @@ export function App() {
   const padCoordsRef = useRef<HTMLSpanElement>(null);
 
   const captureRef = useRef<AudioCapture | null>(null);
+  const rtcRef = useRef<WebRtcSender | null>(null);
+  const streamGenRef = useRef(0);
   const wsRef = useRef<MykeWsClient | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const pingTimerRef = useRef<number | null>(null);
@@ -225,6 +229,8 @@ export function App() {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
+    streamGenRef.current++;
+    await rtcRef.current?.stop();
     await captureRef.current?.stop();
     await wsRef.current?.disconnect();
     if (wakeLockRef.current) {
@@ -238,6 +244,7 @@ export function App() {
     setActive(false);
     setMuted(false);
     setWsConnected(false);
+    setTransport(null);
     setRttMs(null);
   }, []);
 
@@ -276,9 +283,14 @@ export function App() {
                 const ms = Math.max(1, Date.now() - msg.t);
                 setRttMs(ms);
                 wsRef.current?.sendText(JSON.stringify({ type: "rtt", ms }));
+              } else if (msg.type === "rtcAnswer") {
+                if (typeof msg.sdp === "string") {
+                  void rtcRef.current?.handleAnswer(msg.sdp).catch(() => {});
+                }
               } else if (msg.type === "setMute") {
                 const nextMuted = !!msg.muted;
                 mutedRef.current = nextMuted;
+                rtcRef.current?.setMuted(nextMuted);
                 setMuted(nextMuted);
                 sendState();
               } else if (msg.type === "overlayState") {
@@ -351,8 +363,14 @@ export function App() {
     }
   }, []);
 
-  const startAudioCapture = useCallback(
-    async (opts: { aec: boolean; agc: boolean; browserNs: boolean; deviceId?: string }) => {
+  const startWsPcmFallback = useCallback(
+    async (
+      opts: { aec: boolean; agc: boolean; browserNs: boolean; deviceId?: string },
+      gen: number
+    ) => {
+      if (streamGenRef.current !== gen) return;
+      await rtcRef.current?.stop();
+      if (streamGenRef.current !== gen) return;
       if (!captureRef.current) {
         captureRef.current = new AudioCapture();
       }
@@ -369,10 +387,58 @@ export function App() {
         frame.set(new Uint8Array(pcm), 8);
         ws.sendBinary(frame.buffer);
       });
+      if (streamGenRef.current !== gen) return;
       setInputRate(rate);
+      setTransport("ws");
       void refreshAudioInputs();
     },
     [refreshAudioInputs]
+  );
+
+  const startAudioCapture = useCallback(
+    async (opts: { aec: boolean; agc: boolean; browserNs: boolean; deviceId?: string }) => {
+      const gen = ++streamGenRef.current;
+      await captureRef.current?.stop();
+      await rtcRef.current?.stop();
+
+      // Try Local WebRTC (48 kHz Opus over UDP) first; automatically fall back to WS PCM on timeout/error
+      if (typeof RTCPeerConnection !== "undefined") {
+        if (!rtcRef.current) {
+          rtcRef.current = new WebRtcSender();
+        }
+        try {
+          await rtcRef.current.start(opts, mutedRef.current, {
+            onOffer: (sdp) => {
+              if (streamGenRef.current !== gen) return;
+              wsRef.current?.sendText(JSON.stringify({ type: "rtcOffer", sdp }));
+            },
+            onRms: (rms) => {
+              levelSmoothRef.current =
+                levelSmoothRef.current * 0.72 + (mutedRef.current ? 0 : rms) * 0.28;
+            },
+            onConnected: () => {
+              if (streamGenRef.current !== gen) return;
+              setTransport("webrtc");
+              rtcRef.current?.setMuted(mutedRef.current);
+              void refreshAudioInputs();
+            },
+            onFailed: () => {
+              if (streamGenRef.current !== gen || !activeRef.current) return;
+              void startWsPcmFallback(opts, gen).catch((e) =>
+                setErrorMsg(e instanceof Error ? e.message : "Audio fallback failed")
+              );
+            },
+          });
+          void refreshAudioInputs();
+          return;
+        } catch {
+          // Fall through immediately to WS PCM
+        }
+      }
+
+      await startWsPcmFallback(opts, gen);
+    },
+    [refreshAudioInputs, startWsPcmFallback]
   );
 
   // Battery level readout (when supported by Android WebView / browser)
@@ -432,12 +498,14 @@ export function App() {
       await startWithTarget(target);
       if (pttModeRef.current) {
         mutedRef.current = true;
+        rtcRef.current?.setMuted(true);
         setMuted(true);
         sendState();
       }
     } else {
       const nextMuted = !muted;
       mutedRef.current = nextMuted;
+      rtcRef.current?.setMuted(nextMuted);
       setMuted(nextMuted);
       sendState();
     }
@@ -449,6 +517,7 @@ export function App() {
     pttHeldRef.current = true;
     haptic(12);
     mutedRef.current = false;
+    rtcRef.current?.setMuted(false);
     setMuted(false);
     sendState();
   };
@@ -458,6 +527,7 @@ export function App() {
     pttHeldRef.current = false;
     haptic(8);
     mutedRef.current = true;
+    rtcRef.current?.setMuted(true);
     setMuted(true);
     sendState();
   };
@@ -469,6 +539,7 @@ export function App() {
     setPttMode(next);
     if (next && activeRef.current && !mutedRef.current) {
       mutedRef.current = true;
+      rtcRef.current?.setMuted(true);
       setMuted(true);
       sendState();
     }
@@ -703,7 +774,7 @@ export function App() {
     };
   }, [paintMiniPill, stopSession]);
 
-  // Hold-to-describe helpers
+  // Hover (180ms mouse) & hold-to-describe (380ms touch) tooltip helpers
   const hideHoldTip = () => {
     if (holdTimerRef.current !== null) {
       clearTimeout(holdTimerRef.current);
@@ -713,7 +784,16 @@ export function App() {
   };
 
   const bindHoldTip = (tip: string) => ({
-    onPointerDown: () => {
+    onPointerEnter: (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      hideHoldTip();
+      holdTimerRef.current = window.setTimeout(() => {
+        holdTimerRef.current = null;
+        setHoldTipText(tip);
+      }, 180);
+    },
+    onPointerDown: (e: PointerEvent) => {
+      if (e.pointerType === "mouse") return;
       hideHoldTip();
       didLongPressRef.current = false;
       holdTimerRef.current = window.setTimeout(() => {
@@ -806,9 +886,11 @@ export function App() {
     ? `Ready (${target.host})`
     : muted
     ? "Muted"
+    : transport === "webrtc"
+    ? "Live · Opus UDP"
     : inputRate === 48000
-    ? "Live 48 kHz"
-    : `Live ${(inputRate / 1000).toFixed(1)}→48 kHz`;
+    ? "Live · 48 kHz"
+    : `Live · ${(inputRate / 1000).toFixed(1)}→48 kHz`;
 
   return (
     <div id="pager" ref={pagerRef} class="pager">
@@ -821,9 +903,12 @@ export function App() {
         <div class="page">
           <div class="shell">
             <header>
-              <div class={`brand-wordmark ${wordmarkClass}`} aria-label="myke">
-                <span class="brand-wordmark-text">myke</span>
-                <span class="brand-wordmark-dot" aria-hidden="true">.</span>
+              <div class="brand-group">
+                <div class={`brand-wordmark ${wordmarkClass}`} aria-label="myke">
+                  <span class="brand-wordmark-text">myke</span>
+                  <span class="brand-wordmark-dot" aria-hidden="true">.</span>
+                </div>
+                <span class="version-tag mono">v{APP_VERSION}</span>
               </div>
               <div class="meta">
                 <span class={`awake-dot ${wakeActive ? "on" : ""}`} aria-label="Screen awake" />
@@ -904,26 +989,41 @@ export function App() {
                 <button
                   type="button"
                   class={`mini-mode-pill ${pttMode ? "on" : ""}`}
-                  onClick={togglePttMode}
+                  onClick={guardTap(togglePttMode)}
                   aria-pressed={pttMode}
+                  {...bindHoldTip("Hold center mic puck to speak, release to mute")}
                 >
-                  PTT
+                  <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 3v4" />
+                    <rect x="7" y="7" width="10" height="14" rx="2.5" />
+                    <line x1="5" y1="11" x2="7" y2="11" />
+                    <line x1="5" y1="14" x2="7" y2="14" />
+                    <circle cx="12" cy="14" r="2" />
+                  </svg>
+                  <span>PTT</span>
                 </button>
-                {audioInputs.length > 1 && (
-                  <button
-                    type="button"
-                    class="mini-mode-pill"
-                    onClick={cycleMicCapsule}
-                    title="Switch microphone capsule"
-                  >
-                    Mic{" "}
-                    {Math.max(
-                      1,
-                      audioInputs.findIndex((d) => d.deviceId === selectedDeviceId) + 1
-                    )}
-                    /{audioInputs.length}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  class={`mini-mode-pill ${audioInputs.length > 1 ? "has-multi" : ""}`}
+                  onClick={guardTap(cycleMicCapsule)}
+                  aria-label="Switch phone microphone capsule"
+                  {...bindHoldTip("Switch phone microphone capsule (bottom, top, headset)")}
+                >
+                  <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="3" width="6" height="10" rx="3" />
+                    <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
+                    <path d="M12 17v3" />
+                    <path d="M9 20h6" />
+                  </svg>
+                  <span>
+                    {audioInputs.length > 1
+                      ? `Mic ${Math.max(
+                          1,
+                          audioInputs.findIndex((d) => d.deviceId === selectedDeviceId) + 1
+                        )}/${audioInputs.length}`
+                      : "Mic"}
+                  </span>
+                </button>
               </div>
 
               {versionWarn && <div class="warn-banner">{versionWarn}</div>}

@@ -57,6 +57,7 @@ pub struct AudioEngine {
     pub active_device: Arc<RwLock<String>>,
     pub ingress: AudioIngress,
     target_buffer_ms: Arc<AtomicU32>,
+    mon_target_buffer_ms: Arc<AtomicU32>,
     output_cmd_tx: Sender<OutputCmd>,
     test_tone: Arc<TestToneTrigger>,
     cue_player: CuePlayer,
@@ -95,7 +96,8 @@ impl AudioEngine {
             create_jitter_buffer(initial_buf_ms);
         let shared_cons = Arc::new(Mutex::new(jitter_cons));
 
-        let (mut mon_prod, mon_cons, _, _) = create_jitter_buffer(20);
+        let (mut mon_prod, mon_cons, mon_target_buffer_ms, _) =
+            create_jitter_buffer(initial_buf_ms.max(40));
         let shared_mon_cons = Arc::new(Mutex::new(mon_cons));
 
         let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(128);
@@ -282,6 +284,7 @@ impl AudioEngine {
                 rtt_ms,
             },
             target_buffer_ms,
+            mon_target_buffer_ms,
             output_cmd_tx,
             test_tone,
             cue_player: CuePlayer::new(),
@@ -291,6 +294,8 @@ impl AudioEngine {
     pub fn update_settings(&self, next: DspSettings) {
         self.target_buffer_ms
             .store(next.buffer_ms.clamp(20, 120), Ordering::Relaxed);
+        self.mon_target_buffer_ms
+            .store(next.buffer_ms.clamp(40, 120), Ordering::Relaxed);
         let monitor_changed = {
             let mut guard = self.settings.write();
             let prev_mon = guard.monitor_enabled;

@@ -157,6 +157,20 @@
       justify-self: end;
     }
 
+    .brand-group {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+
+    .version-tag {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--ink-tertiary);
+      letter-spacing: -0.01em;
+    }
+
     .brand-wordmark {
       display: inline-flex;
       align-items: baseline;
@@ -448,16 +462,34 @@
     }
 
     .mini-mode-pill {
-      height: 26px;
-      padding: 0 12px;
+      height: 30px;
+      padding: 0 13px;
       border-radius: 999px;
       background: linear-gradient(180deg, #1b1e23 0%, #14161a 100%);
       border: 1px solid var(--border-hairline);
+      box-shadow: var(--bevel-top);
       color: var(--ink-secondary);
       font-family: var(--font-mono);
       font-size: 10.5px;
       font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       cursor: pointer;
+      -webkit-touch-callout: none;
+      user-select: none;
+      transition: transform 120ms var(--ease-out), border-color 140ms var(--ease-out),
+        background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+
+    .mini-mode-pill .pill-ico {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
+
+    .mini-mode-pill:active {
+      transform: scale(0.95);
     }
 
     .mini-mode-pill.on {
@@ -731,8 +763,11 @@
       <div class="page">
         <div class="shell">
           <header>
-            <div id="brandWordmark" class="brand-wordmark is-idle" aria-label="myke">
-              <span class="brand-wordmark-text">myke</span><span class="brand-wordmark-dot" aria-hidden="true">.</span>
+            <div class="brand-group">
+              <div id="brandWordmark" class="brand-wordmark is-idle" aria-label="myke">
+                <span class="brand-wordmark-text">myke</span><span class="brand-wordmark-dot" aria-hidden="true">.</span>
+              </div>
+              <span class="version-tag">v__MYKE_VERSION__</span>
             </div>
             <div class="meta">
               <span id="wakeBadge" class="awake-dot" title="Screen wake lock active" aria-label="Screen awake"></span>
@@ -762,8 +797,25 @@
             </div>
             <div id="status" class="status-line">Tap to start</div>
             <div class="stage-pills">
-              <button id="pttBtn" class="mini-mode-pill" type="button" aria-pressed="false">PTT</button>
-              <button id="micCycleBtn" class="mini-mode-pill" type="button" style="display:none">Mic 1/2</button>
+              <button id="pttBtn" class="mini-mode-pill" type="button" aria-pressed="false" data-tip="Hold center mic puck to speak, release to mute">
+                <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 3v4" />
+                  <rect x="7" y="7" width="10" height="14" rx="2.5" />
+                  <line x1="5" y1="11" x2="7" y2="11" />
+                  <line x1="5" y1="14" x2="7" y2="14" />
+                  <circle cx="12" cy="14" r="2" />
+                </svg>
+                <span>PTT</span>
+              </button>
+              <button id="micCycleBtn" class="mini-mode-pill" type="button" aria-label="Switch phone microphone capsule" data-tip="Switch phone microphone capsule (bottom, top, headset)">
+                <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="3" width="6" height="10" rx="3" />
+                  <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
+                  <path d="M12 17v3" />
+                  <path d="M9 20h6" />
+                </svg>
+                <span id="micCycleLabel">Mic</span>
+              </button>
             </div>
             <div id="verWarn" class="warn-banner"></div>
             <div id="err" class="err"></div>
@@ -960,6 +1012,7 @@
       const batPctEl = document.getElementById("batPct");
       const pttBtn = document.getElementById("pttBtn");
       const micCycleBtn = document.getElementById("micCycleBtn");
+      const micCycleLabel = document.getElementById("micCycleLabel");
       const verWarnEl = document.getElementById("verWarn");
       const wakeBadge = document.getElementById("wakeBadge");
       const errEl = document.getElementById("err");
@@ -1001,6 +1054,14 @@
       let audioCtx = null;
       let stream = null;
       let workletNode = null;
+      let rtcPc = null;
+      let rtcTrack = null;
+      let rtcAnalyserCtx = null;
+      let rtcRmsRaf = 0;
+      let rtcTimer = null;
+      let rtcConnected = false;
+      let transportMode = null; // "webrtc" | "ws"
+      let audioGen = 0;
       let wakeLock = null;
       let seq = 0;
       let pingTimer = null;
@@ -1178,10 +1239,14 @@
           statusEl.innerHTML = pttMode ? "<strong>PTT</strong> · Hold puck" : "<strong>Muted</strong>";
         } else {
           puckLabel.textContent = "ON AIR";
-          const rateText = inputRate === 48000
-            ? "48 kHz"
-            : `${(inputRate / 1000).toFixed(1)} → 48 kHz`;
-          statusEl.innerHTML = `<strong>Live</strong> · ${rateText}`;
+          if (transportMode === "webrtc") {
+            statusEl.innerHTML = "<strong>Live</strong> · Opus UDP";
+          } else {
+            const rateText = inputRate === 48000
+              ? "48 kHz"
+              : `${(inputRate / 1000).toFixed(1)} → 48 kHz`;
+            statusEl.innerHTML = `<strong>Live</strong> · ${rateText}`;
+          }
         }
       }
 
@@ -1385,7 +1450,55 @@
         } catch {}
       }
 
-      async function startAudio() {
+      function mungeOpusFmtp(sdp) {
+        const lines = sdp.split("\r\n");
+        let pt = null;
+        for (const l of lines) {
+          const m = /^a=rtpmap:(\d+)\s+opus\/48000/i.exec(l);
+          if (m) { pt = m[1]; break; }
+        }
+        if (!pt) return sdp;
+        const extra = "maxaveragebitrate=64000;usedtx=0;useinbandfec=1";
+        let found = false;
+        const out = lines.map((l) => {
+          if (l.startsWith(`a=fmtp:${pt} `)) {
+            found = true;
+            let u = l;
+            for (const kv of extra.split(";")) {
+              const [k, v] = kv.split("=");
+              const re = new RegExp(`(^|[;\\s])${k}=[^;\\s]+`, "i");
+              u = re.test(u) ? u.replace(re, `$1${k}=${v}`) : `${u};${k}=${v}`;
+            }
+            return u;
+          }
+          return l;
+        });
+        if (!found) {
+          const idx = out.findIndex((l) => l.startsWith(`a=rtpmap:${pt} `));
+          if (idx >= 0) out.splice(idx + 1, 0, `a=fmtp:${pt} ${extra}`);
+        }
+        return out.join("\r\n");
+      }
+
+      async function stopRtc() {
+        rtcConnected = false;
+        if (rtcTimer) { clearTimeout(rtcTimer); rtcTimer = null; }
+        if (rtcRmsRaf) { cancelAnimationFrame(rtcRmsRaf); rtcRmsRaf = 0; }
+        if (rtcPc) {
+          try { rtcPc.close(); } catch {}
+          rtcPc = null;
+        }
+        rtcTrack = null;
+        if (rtcAnalyserCtx) {
+          try { await rtcAnalyserCtx.close(); } catch {}
+          rtcAnalyserCtx = null;
+        }
+      }
+
+      async function startWsPcmFallback(gen) {
+        if (audioGen !== gen) return;
+        await stopRtc();
+        if (audioGen !== gen) return;
         if (stream) stream.getTracks().forEach(t => t.stop());
         if (audioCtx) { try { await audioCtx.close(); } catch {} }
 
@@ -1425,21 +1538,136 @@
         workletNode.port.onmessage = (e) => {
           const { pcm, rms } = e.data;
           levelSmooth = levelSmooth * 0.72 + (muted ? 0 : rms) * 0.28;
-          if (!ws || ws.readyState !== WebSocket.OPEN) return;
+          if (muted || !ws || ws.readyState !== WebSocket.OPEN) return;
           const frame = new Uint8Array(8 + pcm.byteLength);
           const view = new DataView(frame.buffer);
           view.setUint32(0, seq++, true);
           view.setUint32(4, Math.floor(performance.now()) >>> 0, true);
-          if (!muted) frame.set(new Uint8Array(pcm), 8);
+          frame.set(new Uint8Array(pcm), 8);
           ws.send(frame.buffer);
         };
 
-        // Silent GainNode keepalive so mobile browsers never suspend AudioWorklet process()
         const zeroGain = audioCtx.createGain();
         zeroGain.gain.value = 0;
         source.connect(workletNode);
         workletNode.connect(zeroGain);
         zeroGain.connect(audioCtx.destination);
+        transportMode = "ws";
+        updateUI();
+      }
+
+      async function startAudio() {
+        const gen = ++audioGen;
+        await stopRtc();
+        if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+        if (audioCtx) { try { await audioCtx.close(); } catch {} audioCtx = null; }
+
+        if (typeof RTCPeerConnection !== "undefined") {
+          try {
+            const audioConstraints = {
+              channelCount: 1,
+              sampleRate: { ideal: 48000 },
+              echoCancellation: opts.aec,
+              autoGainControl: opts.agc,
+              noiseSuppression: opts.browserNs
+            };
+            if (selectedDeviceId) {
+              audioConstraints.deviceId = { exact: selectedDeviceId };
+            }
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: audioConstraints,
+              video: false
+            });
+            refreshAudioInputs();
+            if (audioGen !== gen) return;
+
+            rtcTrack = stream.getAudioTracks()[0] || null;
+            if (rtcTrack) rtcTrack.enabled = !muted;
+
+            try {
+              const AudioCtx = window.AudioContext || window.webkitAudioContext;
+              rtcAnalyserCtx = new AudioCtx();
+              rtcAnalyserCtx.resume().catch(() => {});
+              const src = rtcAnalyserCtx.createMediaStreamSource(stream);
+              const analyser = rtcAnalyserCtx.createAnalyser();
+              analyser.fftSize = 256;
+              src.connect(analyser);
+              const timeBuf = new Float32Array(analyser.fftSize);
+              const tickRms = () => {
+                if (audioGen !== gen || !rtcPc) return;
+                analyser.getFloatTimeDomainData(timeBuf);
+                let sum = 0;
+                for (let i = 0; i < timeBuf.length; i++) sum += timeBuf[i] * timeBuf[i];
+                const rms = Math.sqrt(sum / timeBuf.length);
+                levelSmooth = levelSmooth * 0.72 + (muted ? 0 : rms) * 0.28;
+                rtcRmsRaf = requestAnimationFrame(tickRms);
+              };
+              rtcRmsRaf = requestAnimationFrame(tickRms);
+            } catch {}
+
+            const pc = new RTCPeerConnection({ iceServers: [] });
+            rtcPc = pc;
+            if (rtcTrack) pc.addTrack(rtcTrack, stream);
+
+            const onRtcUp = () => {
+              if (audioGen !== gen || rtcConnected) return;
+              rtcConnected = true;
+              if (rtcTimer) { clearTimeout(rtcTimer); rtcTimer = null; }
+              transportMode = "webrtc";
+              if (rtcTrack) rtcTrack.enabled = !muted;
+              updateUI();
+            };
+
+            const onRtcDown = () => {
+              if (audioGen !== gen || !active) return;
+              if (rtcTimer) { clearTimeout(rtcTimer); rtcTimer = null; }
+              startWsPcmFallback(gen).catch((e) => showErr(e && e.message ? e.message : "Audio error"));
+            };
+
+            pc.onconnectionstatechange = () => {
+              if (pc.connectionState === "connected") onRtcUp();
+              else if (pc.connectionState === "failed") onRtcDown();
+            };
+            pc.oniceconnectionstatechange = () => {
+              if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") onRtcUp();
+              else if (pc.iceConnectionState === "failed") onRtcDown();
+            };
+
+            const rawOffer = await pc.createOffer({ offerToReceiveAudio: false });
+            await pc.setLocalDescription({
+              type: "offer",
+              sdp: rawOffer.sdp ? mungeOpusFmtp(rawOffer.sdp) : rawOffer.sdp
+            });
+
+            await new Promise((resolve) => {
+              if (pc.iceGatheringState === "complete") { resolve(); return; }
+              let done = false;
+              const fin = () => { if (done) return; done = true; clearTimeout(t); resolve(); };
+              const t = setTimeout(fin, 1200);
+              pc.addEventListener("icegatheringstatechange", () => {
+                if (pc.iceGatheringState === "complete") fin();
+              });
+            });
+            if (audioGen !== gen) return;
+
+            const offerSdp = pc.localDescription && pc.localDescription.sdp;
+            if (offerSdp) {
+              const sendOfferWhenOpen = () => {
+                if (audioGen !== gen) return;
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: "rtcOffer", sdp: offerSdp }));
+                } else {
+                  setTimeout(sendOfferWhenOpen, 80);
+                }
+              };
+              sendOfferWhenOpen();
+              rtcTimer = setTimeout(() => { if (!rtcConnected) onRtcDown(); }, 4000);
+              return;
+            }
+          } catch {}
+        }
+
+        await startWsPcmFallback(gen);
       }
 
       function connectWs() {
@@ -1477,8 +1705,13 @@
               const ms = Math.max(1, Date.now() - msg.t);
               rttEl.textContent = `${ms} ms`;
               ws.send(JSON.stringify({ type: "rtt", ms }));
+            } else if (msg.type === "rtcAnswer") {
+              if (rtcPc && typeof msg.sdp === "string") {
+                rtcPc.setRemoteDescription({ type: "answer", sdp: msg.sdp }).catch(() => {});
+              }
             } else if (msg.type === "setMute") {
               muted = !!msg.muted;
+              if (rtcTrack) rtcTrack.enabled = !muted;
               updateUI();
               sendState();
             } else if (msg.type === "overlayState") {
@@ -1488,7 +1721,9 @@
               active = false;
               muted = false;
               wsConnected = false;
+              transportMode = null;
               clearInterval(pingTimer);
+              stopRtc();
               if (stream) {
                 stream.getTracks().forEach(t => t.stop());
                 stream = null;
@@ -1511,9 +1746,11 @@
               active = false;
               muted = false;
               wsConnected = false;
+              transportMode = null;
               token = "";
               try { localStorage.removeItem(TOKEN_KEY); } catch {}
               clearInterval(pingTimer);
+              stopRtc();
               if (stream) {
                 stream.getTracks().forEach(t => t.stop());
                 stream = null;
@@ -1565,10 +1802,9 @@
           audioInputs = list.filter((d) => d.kind === "audioinput");
           if (audioInputs.length > 1) {
             const idx = Math.max(0, audioInputs.findIndex((d) => d.deviceId === selectedDeviceId));
-            micCycleBtn.textContent = `Mic ${idx + 1}/${audioInputs.length}`;
-            micCycleBtn.style.display = "inline-flex";
+            micCycleLabel.textContent = `Mic ${idx + 1}/${audioInputs.length}`;
           } else {
-            micCycleBtn.style.display = "none";
+            micCycleLabel.textContent = "Mic";
           }
         } catch {}
       }
@@ -1596,6 +1832,7 @@
             await requestWakeLock();
             active = true;
             muted = pttMode;
+            if (rtcTrack) rtcTrack.enabled = !muted;
             updateUI();
             sendState();
           } catch (e) {
@@ -1604,6 +1841,7 @@
           }
         } else {
           muted = !muted;
+          if (rtcTrack) rtcTrack.enabled = !muted;
           updateUI();
           sendState();
         }
@@ -1616,6 +1854,7 @@
         pttHeld = true;
         haptic(12);
         muted = false;
+        if (rtcTrack) rtcTrack.enabled = true;
         updateUI();
         sendState();
       });
@@ -1624,6 +1863,7 @@
         pttHeld = false;
         haptic(8);
         muted = true;
+        if (rtcTrack) rtcTrack.enabled = false;
         updateUI();
         sendState();
       }
@@ -1650,7 +1890,7 @@
         const curIdx = audioInputs.findIndex((d) => d.deviceId === selectedDeviceId);
         const nextIdx = (curIdx + 1) % audioInputs.length;
         selectedDeviceId = audioInputs[nextIdx].deviceId;
-        micCycleBtn.textContent = `Mic ${nextIdx + 1}/${audioInputs.length}`;
+        micCycleLabel.textContent = `Mic ${nextIdx + 1}/${audioInputs.length}`;
         if (active) {
           try { await startAudio(); } catch (e) { showErr(e.message); }
         }
@@ -1713,7 +1953,7 @@
       wireToggle("tAgc", "itemAgc", "agc");
       wireToggle("tNs", "itemNs", "browserNs");
 
-      // Hold-to-describe tooltips (380ms press-and-hold; suppresses accidental click toggle on release)
+      // Hover (180ms mouse) & hold-to-describe (380ms touch) tooltips across PTT, Mic, and all dock toggles
       const holdTip = document.getElementById("holdTip");
       let holdTimer = null;
       let didLongPress = false;
@@ -1726,11 +1966,22 @@
         holdTip.classList.remove("show");
       }
 
-      document.querySelectorAll(".dock-item[data-tip]").forEach((item) => {
-        const tipText = item.getAttribute("data-tip") || "";
-        const btn = item.querySelector(".dock-btn");
+      document.querySelectorAll(".dock-item[data-tip], .mini-mode-pill[data-tip]").forEach((el) => {
+        const tipText = el.getAttribute("data-tip") || "";
+        const btn = el.classList.contains("mini-mode-pill") ? el : el.querySelector(".dock-btn");
 
-        item.addEventListener("pointerdown", () => {
+        el.addEventListener("pointerenter", (e) => {
+          if (e.pointerType !== "mouse") return;
+          hideHoldTip();
+          holdTimer = setTimeout(() => {
+            holdTimer = null;
+            holdTip.textContent = tipText;
+            holdTip.classList.add("show");
+          }, 180);
+        });
+
+        el.addEventListener("pointerdown", (e) => {
+          if (e.pointerType === "mouse") return;
           hideHoldTip();
           didLongPress = false;
           holdTimer = setTimeout(() => {
@@ -1742,10 +1993,10 @@
           }, 380);
         });
 
-        item.addEventListener("pointerup", hideHoldTip);
-        item.addEventListener("pointercancel", hideHoldTip);
-        item.addEventListener("pointerleave", hideHoldTip);
-        item.addEventListener("contextmenu", (e) => e.preventDefault());
+        el.addEventListener("pointerup", hideHoldTip);
+        el.addEventListener("pointercancel", hideHoldTip);
+        el.addEventListener("pointerleave", hideHoldTip);
+        el.addEventListener("contextmenu", (e) => e.preventDefault());
 
         if (btn) {
           btn.addEventListener("click", (e) => {

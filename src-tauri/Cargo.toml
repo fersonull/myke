@@ -1,6 +1,6 @@
 [package]
 name = "myke"
-version = "0.4.1"
+version = "0.5.0"
 description = "Local phone-to-PC virtual microphone with real-time DSP and offline transcription"
 authors = ["myke"]
 edition = "2021"
@@ -35,3 +35,5 @@ rand = "0.8"
 dirs = "5"
 anyhow = "1"
 chrono = "0.4"
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+rusty-opus = "1.2"

@@ -218,6 +218,7 @@ pub struct DspChain {
     denoiser: Box<DenoiseState<'static>>,
     rnnoise_in: [f32; FRAME_SIZE],
     rnnoise_out: [f32; FRAME_SIZE],
+    dry_delay: [f32; FRAME_SIZE],
     eq_warmth: BiquadEq,
     eq_clarity: BiquadEq,
     eq_air: BiquadEq,
@@ -235,6 +236,7 @@ impl DspChain {
             denoiser: DenoiseState::new(),
             rnnoise_in: [0.0; FRAME_SIZE],
             rnnoise_out: [0.0; FRAME_SIZE],
+            dry_delay: [0.0; FRAME_SIZE],
             eq_warmth: BiquadEq::new(EqBandKind::LowShelf, 120.0, 0.707),
             eq_clarity: BiquadEq::new(EqBandKind::Peaking, 3_000.0, 1.0),
             eq_air: BiquadEq::new(EqBandKind::HighShelf, 10_000.0, 0.707),
@@ -272,9 +274,10 @@ impl DspChain {
             }
         }
 
-        // 3. RNNoise neural denoiser (runs in i16 amplitude scale)
+        // 3. RNNoise neural denoiser (runs in i16 amplitude scale, 480-sample STFT latency)
+        let curr_dry = *frame;
         for i in 0..FRAME_SIZE {
-            self.rnnoise_in[i] = frame[i] * 32768.0;
+            self.rnnoise_in[i] = curr_dry[i] * 32768.0;
         }
         let vad_prob = self
             .denoiser
@@ -282,12 +285,21 @@ impl DspChain {
 
         if settings.denoise_enabled {
             let wet = settings.denoise_mix.clamp(0.0, 1.0);
-            let dry = 1.0 - wet;
-            for i in 0..FRAME_SIZE {
-                let clean = self.rnnoise_out[i] / 32768.0;
-                frame[i] = frame[i] * dry + clean * wet;
+            if wet >= 0.99 {
+                for i in 0..FRAME_SIZE {
+                    frame[i] = self.rnnoise_out[i] / 32768.0;
+                }
+            } else {
+                // Phase-align dry signal by 1 frame (480 samples / 10 ms) to match RNNoise's
+                // STFT overlap-add delay and eliminate the 100 Hz metallic comb filter.
+                let dry = 1.0 - wet;
+                for i in 0..FRAME_SIZE {
+                    let clean = self.rnnoise_out[i] / 32768.0;
+                    frame[i] = self.dry_delay[i] * dry + clean * wet;
+                }
             }
         }
+        self.dry_delay = curr_dry;
 
         // 3.5. 3-Band Studio Voice EQ (Warmth 120Hz LowShelf, Clarity 3kHz Peaking, Air 10kHz HighShelf)
         self.eq_warmth.set_gain_db(settings.eq_warmth_db);
@@ -324,14 +336,16 @@ impl DspChain {
             self.gate_gain = 1.0;
         }
 
-        // 5. Soft-knee compressor + brickwall limiter
+        // 5. Soft-knee compressor (~115 ms smooth vocal release) + tanh soft-limiter
         let mut clipping = false;
         if settings.limiter_enabled {
             let thresh = 0.20; // ~ -14 dBFS
             let ratio = 3.0;
+            const SOFT_KNEE_START: f32 = 0.85;
+            const SOFT_KNEE_HEADROOM: f32 = LIMITER_CEILING - SOFT_KNEE_START;
             for s in frame.iter_mut() {
                 let abs_x = s.abs();
-                let env_coeff = if abs_x > self.comp_env { 0.01 } else { 0.0008 };
+                let env_coeff = if abs_x > self.comp_env { 0.01 } else { 0.00018 };
                 self.comp_env += (abs_x - self.comp_env) * env_coeff;
 
                 let comp_gain = if self.comp_env > thresh {
@@ -342,9 +356,13 @@ impl DspChain {
                 };
                 *s *= comp_gain;
 
-                if s.abs() > LIMITER_CEILING {
-                    clipping = true;
-                    *s = s.signum() * LIMITER_CEILING;
+                let mag = s.abs();
+                if mag > SOFT_KNEE_START {
+                    if mag > LIMITER_CEILING {
+                        clipping = true;
+                    }
+                    let excess = (mag - SOFT_KNEE_START) / SOFT_KNEE_HEADROOM;
+                    *s = s.signum() * (SOFT_KNEE_START + SOFT_KNEE_HEADROOM * excess.tanh());
                 }
             }
         } else {
@@ -543,6 +561,34 @@ mod tests {
         for i in 0..64 {
             let x = (i as f32 * 0.13).sin();
             assert_eq!(eq.process(x), x);
+        }
+    }
+
+    #[test]
+    fn rnnoise_dry_delay_aligns_dry_and_wet_by_one_frame() {
+        let mut dsp = DspChain::new();
+        let settings = DspSettings {
+            gain_db: 0.0,
+            hpf_hz: 0,
+            denoise_enabled: true,
+            denoise_mix: 0.0, // 100% dry through the phase-aligned path
+            gate_enabled: false,
+            limiter_enabled: false,
+            ..Default::default()
+        };
+
+        // Frame 0: dry_delay starts at 0.0, so output must have zero undelayed bleed
+        let mut f0 = [0.25_f32; FRAME_SIZE];
+        dsp.process_frame(&mut f0, &settings, false);
+        for &s in &f0 {
+            assert_eq!(s, 0.0, "frame 0 should output initial 1-frame delay buffer (0.0)");
+        }
+
+        // Frame 1: dry_delay now holds frame 0's exact 0.25 samples (1-frame aligned)
+        let mut f1 = [0.6_f32; FRAME_SIZE];
+        dsp.process_frame(&mut f1, &settings, false);
+        for &s in &f1 {
+            assert!((s - 0.25).abs() < 1e-6, "frame 1 should output frame 0 (0.25), got {}", s);
         }
     }
 }
