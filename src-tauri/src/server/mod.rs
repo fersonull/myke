@@ -1,4 +1,5 @@
 pub mod tls;
+pub mod udp;
 pub mod webrtc;
 
 use crate::audio::AudioIngress;
@@ -19,7 +20,7 @@ use rand::distributions::Alphanumeric;
 use rand::{thread_rng, Rng};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, watch};
 
@@ -104,6 +105,8 @@ pub struct ServerState {
     pub compact: Arc<AtomicBool>,
     pub auto_compact_sec: Arc<AtomicU32>,
     pub desktop_tweaks: Arc<RwLock<DesktopTweaksSnapshot>>,
+    pub udp_port: Arc<AtomicU16>,
+    pub udp_session_id: Arc<AtomicU32>,
     overlay_cmd_cb: Option<OverlayCommandCallback>,
 }
 
@@ -141,7 +144,12 @@ enum ClientControlMsg {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum ServerControlMsg {
     Pong { t: u64 },
-    Hello { version: String },
+    #[serde(rename_all = "camelCase")]
+    Hello {
+        version: String,
+        udp_port: u16,
+        udp_session_id: u32,
+    },
     SetMute { muted: bool },
     OverlayState { visible: bool },
     OverlayPosition { position: String, x: f64, y: f64 },
@@ -248,6 +256,8 @@ impl ServerState {
             compact: Arc::new(AtomicBool::new(false)),
             auto_compact_sec: Arc::new(AtomicU32::new(0)),
             desktop_tweaks: Arc::new(RwLock::new(DesktopTweaksSnapshot::default())),
+            udp_port: Arc::new(AtomicU16::new(0)),
+            udp_session_id: Arc::new(AtomicU32::new(0)),
             overlay_cmd_cb,
         }
     }
@@ -271,6 +281,7 @@ impl ServerState {
         *self.token.write() = generate_token();
         // Invalidate any currently connected phone session immediately
         self.active_conn_id.fetch_add(1, Ordering::SeqCst);
+        self.udp_session_id.store(0, Ordering::SeqCst);
         if let Ok(json) = serde_json::to_string(&ServerControlMsg::SessionRevoked) {
             let _ = self.control_tx.send(json);
         }
@@ -331,6 +342,12 @@ impl ServerState {
 
 pub async fn start_https_server(state: ServerState) -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let bound_udp = udp::spawn_udp_receiver(
+        state.audio_ingress.clone(),
+        state.udp_session_id.clone(),
+    );
+    state.udp_port.store(bound_udp, Ordering::Relaxed);
 
     let ip = state.selected_ip.read().clone();
     let tls_mat = tls::ensure_tls_cert(&ip)?;
@@ -397,6 +414,8 @@ async fn ws_handler(
 
 async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) {
     let conn_id = state.active_conn_id.fetch_add(1, Ordering::SeqCst) + 1;
+    let udp_session_id = thread_rng().gen_range(1..=u32::MAX);
+    state.udp_session_id.store(udp_session_id, Ordering::SeqCst);
     // Immediately notify any older connection that a newer client has taken over
     let _ = state.conn_watch_tx.send_replace(conn_id);
     let peer_ip = addr.ip().to_string();
@@ -419,9 +438,11 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
     // Mark current value as seen so this task only wakes on strictly newer connections
     let _ = conn_watch_rx.borrow_and_update();
 
-    // Immediately sync desktop version, overlay visibility, and position to the newly connected phone
+    // Immediately sync desktop version, UDP port/session, overlay visibility, and position
     let initial_hello_msg = serde_json::to_string(&ServerControlMsg::Hello {
         version: env!("CARGO_PKG_VERSION").to_string(),
+        udp_port: state.udp_port.load(Ordering::Relaxed),
+        udp_session_id,
     })
     .ok();
     let initial_overlay_msg = serde_json::to_string(&ServerControlMsg::OverlayState {
@@ -619,6 +640,7 @@ async fn handle_socket(socket: WebSocket, addr: SocketAddr, state: ServerState) 
 
     // Only clear connected state if we are still the active connection
     if state.active_conn_id.load(Ordering::SeqCst) == conn_id {
+        state.udp_session_id.store(0, Ordering::SeqCst);
         let mut status = state.phone_status.write();
         status.connected = false;
         status.ip = None;
@@ -727,10 +749,15 @@ mod tests {
         ));
 
         let hello_out = serde_json::to_string(&ServerControlMsg::Hello {
-            version: "0.3.0".to_string(),
+            version: "0.6.0".to_string(),
+            udp_port: 8444,
+            udp_session_id: 123456,
         })
         .expect("serialize hello");
-        assert_eq!(hello_out, r#"{"type":"hello","version":"0.3.0"}"#);
+        assert_eq!(
+            hello_out,
+            r#"{"type":"hello","version":"0.6.0","udpPort":8444,"udpSessionId":123456}"#
+        );
 
         let rtc_offer: ClientControlMsg =
             serde_json::from_str(r#"{"type":"rtcOffer","sdp":"v=0\r\n"}"#)

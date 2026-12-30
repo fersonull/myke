@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { AudioCapture } from "./lib/audioCapture";
+import { NativeStudioAudio } from "./lib/nativeAudio";
 import { WebRtcSender } from "./lib/webrtcSender";
 import { MykeWsClient } from "./lib/wsClient";
 import { QrScanner, type PairingTarget } from "./components/QrScanner";
@@ -149,7 +150,7 @@ export function App() {
   const [aec, setAec] = useState(false);
   const [agc, setAgc] = useState(false);
   const [browserNs, setBrowserNs] = useState(false);
-  const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
+  const [transport, setTransport] = useState<"native-udp" | "webrtc" | "ws" | null>(null);
   const [overlayVisible, setOverlayVisible] = useState(true);
   const [overlayPosition, setOverlayPosition] = useState<
     "top-center" | "bottom-center" | "left-center" | "right-center"
@@ -188,7 +189,11 @@ export function App() {
   const padCoordsRef = useRef<HTMLSpanElement>(null);
 
   const captureRef = useRef<AudioCapture | null>(null);
+  const nativeAudioRef = useRef<NativeStudioAudio | null>(null);
   const rtcRef = useRef<WebRtcSender | null>(null);
+  const udpInfoRef = useRef<{ udpPort: number; udpSessionId: number } | null>(null);
+  const helloResolverRef = useRef<(() => void) | null>(null);
+  const startingSessionRef = useRef(false);
   const streamGenRef = useRef(0);
   const wsRef = useRef<MykeWsClient | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
@@ -332,6 +337,11 @@ export function App() {
       reconnectTimerRef.current = null;
     }
     streamGenRef.current++;
+    startingSessionRef.current = false;
+    udpInfoRef.current = null;
+    helloResolverRef.current?.();
+    helloResolverRef.current = null;
+    await nativeAudioRef.current?.stop();
     await rtcRef.current?.stop();
     await captureRef.current?.stop();
     await wsRef.current?.disconnect();
@@ -381,6 +391,58 @@ export function App() {
                 } else {
                   setVersionWarn(null);
                 }
+                const udpPort = typeof msg.udpPort === "number" ? msg.udpPort : 0;
+                const udpSessionId = typeof msg.udpSessionId === "number" ? msg.udpSessionId : 0;
+                if (udpPort > 0 && udpSessionId > 0) {
+                  udpInfoRef.current = { udpPort, udpSessionId };
+                } else {
+                  udpInfoRef.current = null;
+                }
+                helloResolverRef.current?.();
+                if (
+                  !startingSessionRef.current &&
+                  udpPort > 0 &&
+                  udpSessionId > 0 &&
+                  NativeStudioAudio.isSupported() &&
+                  activeRef.current &&
+                  targetRef.current &&
+                  targetRef.current.host !== "127.0.0.1"
+                ) {
+                  const curTarget = targetRef.current;
+                  const gen = ++streamGenRef.current;
+                  if (!nativeAudioRef.current) {
+                    nativeAudioRef.current = new NativeStudioAudio();
+                  }
+                  void (async () => {
+                    try {
+                      await rtcRef.current?.stop();
+                      await captureRef.current?.stop();
+                      if (streamGenRef.current !== gen || !activeRef.current) return;
+                      const res = await nativeAudioRef.current!.start(
+                        curTarget.host,
+                        udpPort,
+                        udpSessionId,
+                        mutedRef.current,
+                        (rms) => {
+                          levelSmoothRef.current =
+                            levelSmoothRef.current * 0.72 + (mutedRef.current ? 0 : rms) * 0.28;
+                        }
+                      );
+                      if (streamGenRef.current !== gen) {
+                        await nativeAudioRef.current?.stop();
+                        return;
+                      }
+                      setInputRate(res.sampleRate || 48000);
+                      setTransport("native-udp");
+                    } catch (err) {
+                      console.warn("NativeStudioAudio failed:", err);
+                      // Native UDP unavailable — stay on or start WebRTC/WS fallback
+                      if (streamGenRef.current === gen && activeRef.current) {
+                        void startAudioCaptureFallbackRef.current?.(optsRef.current, gen);
+                      }
+                    }
+                  })();
+                }
               } else if (msg.type === "pong") {
                 const ms = Math.max(1, Date.now() - msg.t);
                 setRttMs(ms);
@@ -392,6 +454,7 @@ export function App() {
               } else if (msg.type === "setMute") {
                 const nextMuted = !!msg.muted;
                 mutedRef.current = nextMuted;
+                nativeAudioRef.current?.setMuted(nextMuted);
                 rtcRef.current?.setMuted(nextMuted);
                 setMuted(nextMuted);
                 sendState();
@@ -458,6 +521,10 @@ export function App() {
           onClose: () => {
             setWsConnected(false);
             setRttMs(null);
+            udpInfoRef.current = null;
+            if (nativeAudioRef.current?.isRunning()) {
+              void nativeAudioRef.current.stop();
+            }
             if (pingTimerRef.current !== null) {
               clearInterval(pingTimerRef.current);
               pingTimerRef.current = null;
@@ -524,12 +591,16 @@ export function App() {
     [refreshAudioInputs]
   );
 
-  const startAudioCapture = useCallback(
-    async (opts: { aec: boolean; agc: boolean; browserNs: boolean; deviceId?: string }) => {
-      const gen = ++streamGenRef.current;
-      await captureRef.current?.stop();
-      await rtcRef.current?.stop();
+  const startAudioCaptureFallbackRef = useRef<
+    ((opts: { aec: boolean; agc: boolean; browserNs: boolean; deviceId?: string }, gen: number) => Promise<void>) | null
+  >(null);
 
+  const startWebFallbackCapture = useCallback(
+    async (
+      opts: { aec: boolean; agc: boolean; browserNs: boolean; deviceId?: string },
+      gen: number
+    ) => {
+      if (streamGenRef.current !== gen) return;
       // Try Local WebRTC (48 kHz Opus over UDP) first; automatically fall back to WS PCM on timeout/error
       if (typeof RTCPeerConnection !== "undefined") {
         if (!rtcRef.current) {
@@ -570,6 +641,57 @@ export function App() {
     [refreshAudioInputs, startWsPcmFallback]
   );
 
+  startAudioCaptureFallbackRef.current = startWebFallbackCapture;
+
+  const startAudioCapture = useCallback(
+    async (opts: { aec: boolean; agc: boolean; browserNs: boolean; deviceId?: string }) => {
+      const gen = ++streamGenRef.current;
+      await nativeAudioRef.current?.stop();
+      await captureRef.current?.stop();
+      await rtcRef.current?.stop();
+
+      const udp = udpInfoRef.current;
+      const curTarget = targetRef.current;
+      if (
+        NativeStudioAudio.isSupported() &&
+        udp &&
+        udp.udpPort > 0 &&
+        udp.udpSessionId > 0 &&
+        curTarget &&
+        curTarget.host !== "127.0.0.1"
+      ) {
+        if (!nativeAudioRef.current) {
+          nativeAudioRef.current = new NativeStudioAudio();
+        }
+        try {
+          const res = await nativeAudioRef.current.start(
+            curTarget.host,
+            udp.udpPort,
+            udp.udpSessionId,
+            mutedRef.current,
+            (rms) => {
+              levelSmoothRef.current =
+                levelSmoothRef.current * 0.72 + (mutedRef.current ? 0 : rms) * 0.28;
+            }
+          );
+          if (streamGenRef.current !== gen) {
+            await nativeAudioRef.current.stop();
+            return;
+          }
+          setInputRate(res.sampleRate || 48000);
+          setTransport("native-udp");
+          return;
+        } catch (err) {
+          console.warn("NativeStudioAudio failed:", err);
+          // Fall through seamlessly to WebRTC / WS PCM
+        }
+      }
+
+      await startWebFallbackCapture(opts, gen);
+    },
+    [startWebFallbackCapture]
+  );
+
   // Battery level readout (when supported by Android WebView / browser)
   useEffect(() => {
     let cleanup: (() => void) | undefined;
@@ -594,26 +716,52 @@ export function App() {
     return () => cleanup?.();
   }, []);
 
+  const waitForHello = useCallback((timeoutMs = 1500) => {
+    if (udpInfoRef.current) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (helloResolverRef.current === finish) {
+          helloResolverRef.current = null;
+        }
+        window.clearTimeout(timer);
+        resolve();
+      };
+      helloResolverRef.current = finish;
+      const timer = window.setTimeout(finish, timeoutMs);
+    });
+  }, []);
+
   const startWithTarget = useCallback(
     async (t: PairingTarget) => {
+      startingSessionRef.current = true;
       try {
         setErrorMsg(null);
         setStatusOverride(`Connecting to ${t.host}…`);
-        await connectWs(t);
-        await startAudioCapture(optsRef.current);
-        await requestWakeLock();
         activeRef.current = true;
         mutedRef.current = false;
         setActive(true);
         setMuted(false);
+        udpInfoRef.current = null;
+        await connectWs(t);
+        await waitForHello(1500);
+        if (!activeRef.current) return;
+        await startAudioCapture(optsRef.current);
+        await requestWakeLock();
         setStatusOverride(null);
       } catch (e) {
+        activeRef.current = false;
+        setActive(false);
         const msg = e instanceof Error ? e.message : String(e || "Failed to connect");
         setErrorMsg(friendlyError(msg));
         setStatusOverride(null);
+      } finally {
+        startingSessionRef.current = false;
       }
     },
-    [connectWs, requestWakeLock, startAudioCapture]
+    [connectWs, requestWakeLock, startAudioCapture, waitForHello]
   );
 
   const handlePuckClick = async () => {
@@ -627,6 +775,7 @@ export function App() {
       await startWithTarget(target);
       if (pttModeRef.current) {
         mutedRef.current = true;
+        nativeAudioRef.current?.setMuted(true);
         rtcRef.current?.setMuted(true);
         setMuted(true);
         sendState();
@@ -634,6 +783,7 @@ export function App() {
     } else {
       const nextMuted = !muted;
       mutedRef.current = nextMuted;
+      nativeAudioRef.current?.setMuted(nextMuted);
       rtcRef.current?.setMuted(nextMuted);
       setMuted(nextMuted);
       sendState();
@@ -646,6 +796,7 @@ export function App() {
     pttHeldRef.current = true;
     haptic(12);
     mutedRef.current = false;
+    nativeAudioRef.current?.setMuted(false);
     rtcRef.current?.setMuted(false);
     setMuted(false);
     sendState();
@@ -656,6 +807,7 @@ export function App() {
     pttHeldRef.current = false;
     haptic(8);
     mutedRef.current = true;
+    nativeAudioRef.current?.setMuted(true);
     rtcRef.current?.setMuted(true);
     setMuted(true);
     sendState();
@@ -668,6 +820,7 @@ export function App() {
     setPttMode(next);
     if (next && activeRef.current && !mutedRef.current) {
       mutedRef.current = true;
+      nativeAudioRef.current?.setMuted(true);
       rtcRef.current?.setMuted(true);
       setMuted(true);
       sendState();
@@ -1116,6 +1269,8 @@ export function App() {
     ? `Ready (${target.host})`
     : muted
     ? "Muted"
+    : transport === "native-udp"
+    ? "Live · Studio UDP"
     : transport === "webrtc"
     ? "Live · Opus UDP"
     : inputRate === 48000

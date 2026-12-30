@@ -116,3 +116,10 @@ export interface PhoneActionEvent {
   label: string;
   tone?: ToastTone;
 }
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+}

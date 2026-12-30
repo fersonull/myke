@@ -232,6 +232,77 @@ struct AppState {
     overlay: OverlayManager,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+}
+
+fn parse_semver_tuple(raw: &str) -> (u64, u64, u64) {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split('-').next().unwrap_or(trimmed);
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    parse_semver_tuple(latest) > parse_semver_tuple(current)
+}
+
+#[tauri::command]
+async fn check_for_update() -> Result<UpdateInfo, String> {
+    #[derive(serde::Deserialize)]
+    struct GhLatestRelease {
+        tag_name: String,
+        html_url: String,
+    }
+
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .user_agent(format!("myke/{}", current_version))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    let resp = client
+        .get("https://api.github.com/repos/fersonull/myke/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Update check failed: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API returned HTTP {}", resp.status()));
+    }
+
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read release metadata: {}", e))?;
+    let rel = serde_json::from_str::<GhLatestRelease>(&body)
+        .map_err(|e| format!("Invalid release metadata: {}", e))?;
+
+    let latest_version = rel
+        .tag_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let has_update = is_newer_version(&current_version, &latest_version);
+
+    Ok(UpdateInfo {
+        current_version,
+        latest_version,
+        has_update,
+        release_url: rel.html_url,
+    })
+}
+
 #[tauri::command]
 fn get_pairing_info(state: State<'_, AppState>) -> PairingInfo {
     state.server.pairing_info()
@@ -757,7 +828,23 @@ pub fn run() {
             setup_usb_tunnel,
             get_dictation_auto_paste,
             set_dictation_auto_paste,
+            check_for_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running myke");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_handles_major_minor_patch_and_v_prefix() {
+        assert!(is_newer_version("0.6.0", "0.7.0"));
+        assert!(!is_newer_version("0.6.0", "0.6.0"));
+        assert!(is_newer_version("0.9.0", "0.10.0"));
+        assert!(is_newer_version("0.6.0", "v0.6.1"));
+        assert!(!is_newer_version("1.0.0", "0.9.9"));
+        assert!(is_newer_version("0.6.0", "1.0.0"));
+    }
 }

@@ -32,6 +32,7 @@ import type {
   TelemetrySnapshot,
   ToastTone,
   TranscriptSegment,
+  UpdateInfo,
 } from "./types";
 
 const DEFAULT_DSP: DspSettings = {
@@ -115,6 +116,9 @@ export function App() {
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const [soundCues, setSoundCues] = useState<boolean>(() => getSoundCuesEnabled());
   const [toast, setToast] = useState<ActionToastState | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   // Popover transition sequence guard so rapid open/close never clips or races
   const mountedTabRef = useRef<PopoverTab>(null);
@@ -673,6 +677,37 @@ export function App() {
     }
   };
 
+  const handleCheckUpdate = useCallback(async (silent = false) => {
+    setCheckingUpdate(true);
+    if (!silent) setUpdateError(null);
+    try {
+      const info = await invoke<UpdateInfo>("check_for_update");
+      setUpdateInfo(info);
+      setUpdateError(null);
+      if (!silent) {
+        if (info.hasUpdate) {
+          showToast(`Update v${info.latestVersion} available`, "nominal");
+        } else {
+          showToast("Up to date", "neutral");
+        }
+      }
+    } catch {
+      if (!silent) {
+        setUpdateError("Couldn't check for updates");
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [showToast]);
+
+  // Silent background update check on startup
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void handleCheckUpdate(true);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckUpdate]);
+
   const handleHide = () => {
     closePopover(true);
     void invoke("hide_overlay");
@@ -722,6 +757,11 @@ export function App() {
       onSetOrientation={handleSetOrientation}
       autoCompactSec={autoCompactSec}
       onSetAutoCompactSec={handleSetAutoCompactSec}
+      updateInfo={updateInfo}
+      checkingUpdate={checkingUpdate}
+      updateError={updateError}
+      onCheckUpdate={() => void handleCheckUpdate(false)}
+      onShowToast={showToast}
     />
   );
 

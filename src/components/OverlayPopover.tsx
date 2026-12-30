@@ -20,6 +20,8 @@ import type {
   PhoneStatus,
   PopoverTab,
   StartupConfig,
+  ToastTone,
+  UpdateInfo,
 } from "../types";
 
 interface OverlayPopoverProps {
@@ -57,6 +59,11 @@ interface OverlayPopoverProps {
   onSetOrientation: (orientation: OverlayOrientation) => Promise<void>;
   autoCompactSec: number;
   onSetAutoCompactSec: (sec: number) => void;
+  updateInfo: UpdateInfo | null;
+  checkingUpdate: boolean;
+  updateError: string | null;
+  onCheckUpdate: () => void;
+  onShowToast: (label: string, tone?: ToastTone) => void;
 }
 
 /** Isolated LED that re-renders ONLY when gateOpen flips boolean. */
@@ -291,8 +298,14 @@ export function OverlayPopover({
   onSetOrientation,
   autoCompactSec,
   onSetAutoCompactSec,
+  updateInfo,
+  checkingUpdate,
+  updateError,
+  onCheckUpdate,
+  onShowToast,
 }: OverlayPopoverProps) {
   const [urlCopied, setUrlCopied] = useState(false);
+  const [profileCopied, setProfileCopied] = useState(false);
   const [testing, setTesting] = useState(false);
   const [usbBusy, setUsbBusy] = useState(false);
   const [usbStatus, setUsbStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -380,6 +393,99 @@ export function OverlayPopover({
     await navigator.clipboard.writeText(pairing.url);
     setUrlCopied(true);
     setTimeout(() => setUrlCopied(false), 1400);
+  };
+
+  const handleExportProfile = async () => {
+    const payload = {
+      gainDb: settings.gainDb,
+      hpfHz: settings.hpfHz,
+      denoiseEnabled: settings.denoiseEnabled,
+      denoiseMix: settings.denoiseMix,
+      gateEnabled: settings.gateEnabled,
+      gateThresholdDb: settings.gateThresholdDb,
+      limiterEnabled: settings.limiterEnabled,
+      bufferMs: settings.bufferMs,
+      eqWarmthDb: settings.eqWarmthDb ?? 0,
+      eqClarityDb: settings.eqClarityDb ?? 0,
+      eqAirDb: settings.eqAirDb ?? 0,
+      preset: settings.preset || "custom",
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      setProfileCopied(true);
+      onShowToast("Profile copied", "nominal");
+      setTimeout(() => setProfileCopied(false), 1400);
+    } catch {
+      onShowToast("Clipboard unavailable", "warn");
+    }
+  };
+
+  const handleImportProfile = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      const raw = JSON.parse(text) as Record<string, unknown>;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        onShowToast("Invalid profile JSON", "warn");
+        return;
+      }
+      const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+      const patch: Partial<DspSettings> = { preset: "custom" };
+      let validCount = 0;
+
+      if (typeof raw.gainDb === "number" && Number.isFinite(raw.gainDb)) {
+        patch.gainDb = clamp(raw.gainDb, -24, 24);
+        validCount++;
+      }
+      if (raw.hpfHz === 0 || raw.hpfHz === 80 || raw.hpfHz === 120) {
+        patch.hpfHz = raw.hpfHz;
+        validCount++;
+      }
+      if (typeof raw.denoiseEnabled === "boolean") {
+        patch.denoiseEnabled = raw.denoiseEnabled;
+        validCount++;
+      }
+      if (typeof raw.denoiseMix === "number" && Number.isFinite(raw.denoiseMix)) {
+        patch.denoiseMix = clamp(raw.denoiseMix, 0, 1);
+        validCount++;
+      }
+      if (typeof raw.gateEnabled === "boolean") {
+        patch.gateEnabled = raw.gateEnabled;
+        validCount++;
+      }
+      if (typeof raw.gateThresholdDb === "number" && Number.isFinite(raw.gateThresholdDb)) {
+        patch.gateThresholdDb = clamp(raw.gateThresholdDb, -60, -12);
+        validCount++;
+      }
+      if (typeof raw.limiterEnabled === "boolean") {
+        patch.limiterEnabled = raw.limiterEnabled;
+        validCount++;
+      }
+      if (raw.bufferMs === 20 || raw.bufferMs === 40 || raw.bufferMs === 80) {
+        patch.bufferMs = raw.bufferMs;
+        validCount++;
+      }
+      if (typeof raw.eqWarmthDb === "number" && Number.isFinite(raw.eqWarmthDb)) {
+        patch.eqWarmthDb = clamp(raw.eqWarmthDb, -6, 6);
+        validCount++;
+      }
+      if (typeof raw.eqClarityDb === "number" && Number.isFinite(raw.eqClarityDb)) {
+        patch.eqClarityDb = clamp(raw.eqClarityDb, -6, 6);
+        validCount++;
+      }
+      if (typeof raw.eqAirDb === "number" && Number.isFinite(raw.eqAirDb)) {
+        patch.eqAirDb = clamp(raw.eqAirDb, -6, 6);
+        validCount++;
+      }
+
+      if (validCount === 0) {
+        onShowToast("Invalid profile JSON", "warn");
+        return;
+      }
+      onUpdateSettings(patch);
+      onShowToast("Profile imported", "nominal");
+    } catch {
+      onShowToast("Invalid profile JSON", "warn");
+    }
   };
 
   const handleTest = async () => {
@@ -539,34 +645,71 @@ export function OverlayPopover({
             </div>
           ) : (
             <div key="tab-settings" class="tab-content settings-view">
-              {/* One-Tap Voice Presets */}
-              <div class="preset-strip" role="group" aria-label="Voice presets">
-                {(
-                  [
-                    ["natural", "Natural"],
-                    ["broadcast", "Broadcast"],
-                    ["noisy", "Noisy Room"],
-                    ["custom", "Custom"],
-                  ] as const
-                ).map(([id, label]) => {
-                  const active = (settings.preset || "natural") === id;
-                  return (
+              {/* One-Tap Voice Presets + Profile Export/Import */}
+              <div class="preset-row">
+                <div class="preset-strip" role="group" aria-label="Voice presets">
+                  {(
+                    [
+                      ["natural", "Natural"],
+                      ["broadcast", "Broadcast"],
+                      ["noisy", "Noisy Room"],
+                      ["custom", "Custom"],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const active = (settings.preset || "natural") === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        class={`preset-btn ${active ? "active" : ""}`}
+                        onClick={() => {
+                          if (id === "custom") {
+                            onUpdateSettings({ preset: "custom" });
+                          } else {
+                            onUpdateSettings(VOICE_PRESETS[id]);
+                          }
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div class="preset-io">
+                  <Tooltip text="Copy profile JSON">
                     <button
-                      key={id}
                       type="button"
-                      class={`preset-btn ${active ? "active" : ""}`}
-                      onClick={() => {
-                        if (id === "custom") {
-                          onUpdateSettings({ preset: "custom" });
-                        } else {
-                          onUpdateSettings(VOICE_PRESETS[id]);
-                        }
-                      }}
+                      class={`preset-action-btn ${profileCopied ? "copied" : ""}`}
+                      aria-label="Copy profile JSON"
+                      onClick={() => void handleExportProfile()}
                     >
-                      {label}
+                      {profileCopied ? (
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      ) : (
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="13" height="13" rx="2" />
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                        </svg>
+                      )}
                     </button>
-                  );
-                })}
+                  </Tooltip>
+                  <Tooltip text="Import profile JSON">
+                    <button
+                      type="button"
+                      class="preset-action-btn"
+                      aria-label="Import profile JSON"
+                      onClick={() => void handleImportProfile()}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3v12" />
+                        <path d="m7 10 5 5 5-5" />
+                        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                      </svg>
+                    </button>
+                  </Tooltip>
+                </div>
               </div>
 
               {/* Connection Latency & Health Strip */}
@@ -1009,6 +1152,40 @@ export function OverlayPopover({
                       })
                     }
                   />
+                </div>
+
+                <div class="control-row">
+                  <div class="control-row-inline">
+                    <div class="control-stack">
+                      <span>Updates</span>
+                      {updateInfo && !updateInfo.hasUpdate && (
+                        <span class="control-sub update-status">
+                          <span class="mono">v{updateInfo.currentVersion}</span>
+                          <span>Up to date</span>
+                        </span>
+                      )}
+                    </div>
+                    {updateInfo?.hasUpdate ? (
+                      <a
+                        class="btn btn-sm btn-update"
+                        href={updateInfo.releaseUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Update v{updateInfo.latestVersion}
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={checkingUpdate}
+                        onClick={onCheckUpdate}
+                      >
+                        {checkingUpdate ? "Checking…" : "Check updates"}
+                      </button>
+                    )}
+                  </div>
+                  {updateError && <div class="hotkey-feedback err">{updateError}</div>}
                 </div>
               </div>
 

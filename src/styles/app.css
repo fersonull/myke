@@ -931,8 +931,16 @@ input:focus-visible {
   gap: 12px;
 }
 
-/* One-Tap Voice Presets Strip */
+/* One-Tap Voice Presets Strip + Profile Export/Import */
+.preset-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .preset-strip {
+  flex: 1;
+  min-width: 0;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 3px;
@@ -941,6 +949,46 @@ input:focus-visible {
   background: #0d0f12;
   border: 1px solid #242830;
   box-shadow: var(--well-inset);
+}
+
+.preset-io {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.preset-action-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid #242830;
+  background: #14161a;
+  box-shadow: var(--bevel-top);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out),
+    color 120ms var(--ease-out), transform 80ms var(--ease-out);
+}
+
+.preset-action-btn:hover {
+  background: var(--bg-control-hover);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.preset-action-btn:active {
+  transform: scale(0.94);
+}
+
+.preset-action-btn.copied {
+  background: var(--signal-nominal-dim);
+  border-color: var(--signal-nominal-border);
+  color: var(--signal-nominal);
 }
 
 .preset-btn {
@@ -1280,6 +1328,25 @@ input:focus-visible {
   background: var(--signal-warn-dim);
   border-color: var(--signal-warn-border);
   color: var(--signal-warn);
+}
+
+.btn-update {
+  text-decoration: none;
+  background: var(--signal-nominal-dim);
+  border-color: var(--signal-nominal-border);
+  color: var(--signal-nominal);
+}
+
+.btn-update:hover {
+  background: rgba(48, 164, 108, 0.24);
+  border-color: var(--signal-nominal-border);
+  color: var(--signal-nominal);
+}
+
+.update-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* Controls */

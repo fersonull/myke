@@ -1,12 +1,13 @@
 use crate::audio::output::find_physical_output_device;
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{SampleFormat, StreamConfig};
+use cpal::{SampleFormat, Stream, StreamConfig};
+use ringbuf::traits::{Consumer, Producer, Split};
+use ringbuf::HeapRb;
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CueKind {
@@ -193,136 +194,103 @@ pub fn synthesize_cue(kind: CueKind, sample_rate: u32) -> Vec<f32> {
     buf
 }
 
-fn play_cue_blocking(kind: CueKind) {
-    let Some(device) = find_physical_output_device() else {
-        return;
-    };
-    let Ok(supported) = device.default_output_config() else {
-        return;
-    };
+struct WarmCueStream {
+    _stream: Stream,
+    prod: ringbuf::HeapProd<f32>,
+    sample_rate: u32,
+    failed: Arc<AtomicBool>,
+}
+
+fn open_warm_cue_stream() -> Option<WarmCueStream> {
+    let device = find_physical_output_device()?;
+    let supported = device.default_output_config().ok()?;
     let sample_format = supported.sample_format();
     let config: StreamConfig = supported.into();
     let channels = config.channels as usize;
     let sample_rate = config.sample_rate.0;
 
-    let samples = Arc::new(synthesize_cue(kind, sample_rate));
-    if samples.is_empty() {
-        return;
-    }
-    let duration_ms = ((samples.len() as f64 / sample_rate as f64) * 1000.0).ceil() as u64;
-    let cursor = Arc::new(AtomicUsize::new(0));
-    let err_fn = |e| eprintln!("UI cue WASAPI stream error: {}", e);
-
-    let stream = match sample_format {
-        SampleFormat::F32 => {
-            let buf = samples.clone();
-            let pos = cursor.clone();
-            device.build_output_stream(
-                &config,
-                move |data: &mut [f32], _| {
-                    let mut idx = pos.load(Ordering::Relaxed);
-                    for frame in data.chunks_mut(channels) {
-                        let s = if idx < buf.len() {
-                            let v = buf[idx];
-                            idx += 1;
-                            v
-                        } else {
-                            0.0
-                        };
-                        for ch in frame.iter_mut() {
-                            *ch = s;
-                        }
-                    }
-                    pos.store(idx, Ordering::Relaxed);
-                },
-                err_fn,
-                None,
-            )
-        }
-        SampleFormat::I16 => {
-            let buf = samples.clone();
-            let pos = cursor.clone();
-            device.build_output_stream(
-                &config,
-                move |data: &mut [i16], _| {
-                    let mut idx = pos.load(Ordering::Relaxed);
-                    for frame in data.chunks_mut(channels) {
-                        let s = if idx < buf.len() {
-                            let v = (buf[idx].clamp(-1.0, 1.0) * 32767.0) as i16;
-                            idx += 1;
-                            v
-                        } else {
-                            0
-                        };
-                        for ch in frame.iter_mut() {
-                            *ch = s;
-                        }
-                    }
-                    pos.store(idx, Ordering::Relaxed);
-                },
-                err_fn,
-                None,
-            )
-        }
-        SampleFormat::I32 => {
-            let buf = samples.clone();
-            let pos = cursor.clone();
-            device.build_output_stream(
-                &config,
-                move |data: &mut [i32], _| {
-                    let mut idx = pos.load(Ordering::Relaxed);
-                    for frame in data.chunks_mut(channels) {
-                        let s = if idx < buf.len() {
-                            let v = (buf[idx].clamp(-1.0, 1.0) as f64 * i32::MAX as f64) as i32;
-                            idx += 1;
-                            v
-                        } else {
-                            0
-                        };
-                        for ch in frame.iter_mut() {
-                            *ch = s;
-                        }
-                    }
-                    pos.store(idx, Ordering::Relaxed);
-                },
-                err_fn,
-                None,
-            )
-        }
-        SampleFormat::U16 => {
-            let buf = samples.clone();
-            let pos = cursor.clone();
-            device.build_output_stream(
-                &config,
-                move |data: &mut [u16], _| {
-                    let mut idx = pos.load(Ordering::Relaxed);
-                    for frame in data.chunks_mut(channels) {
-                        let s = if idx < buf.len() {
-                            let v = ((buf[idx].clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16;
-                            idx += 1;
-                            v
-                        } else {
-                            32768
-                        };
-                        for ch in frame.iter_mut() {
-                            *ch = s;
-                        }
-                    }
-                    pos.store(idx, Ordering::Relaxed);
-                },
-                err_fn,
-                None,
-            )
-        }
-        _ => return,
+    let rb = HeapRb::<f32>::new((sample_rate as usize).max(48_000));
+    let (prod, mut cons) = rb.split();
+    let failed = Arc::new(AtomicBool::new(false));
+    let failed_err = failed.clone();
+    let err_fn = move |e| {
+        failed_err.store(true, Ordering::Relaxed);
+        eprintln!("UI cue WASAPI stream error: {}", e);
     };
 
-    if let Ok(stream) = stream {
-        if stream.play().is_ok() {
-            // Wait for playback + 25 ms tail, then drop stream so no idle handle remains open
-            thread::sleep(Duration::from_millis(duration_ms + 25));
-        }
+    let stream = match sample_format {
+        SampleFormat::F32 => device.build_output_stream(
+            &config,
+            move |data: &mut [f32], _| {
+                for frame in data.chunks_mut(channels) {
+                    let s = cons.try_pop().unwrap_or(0.0);
+                    for ch in frame.iter_mut() {
+                        *ch = s;
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::I16 => device.build_output_stream(
+            &config,
+            move |data: &mut [i16], _| {
+                for frame in data.chunks_mut(channels) {
+                    let s = cons
+                        .try_pop()
+                        .map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16)
+                        .unwrap_or(0);
+                    for ch in frame.iter_mut() {
+                        *ch = s;
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::I32 => device.build_output_stream(
+            &config,
+            move |data: &mut [i32], _| {
+                for frame in data.chunks_mut(channels) {
+                    let s = cons
+                        .try_pop()
+                        .map(|v| (v.clamp(-1.0, 1.0) as f64 * i32::MAX as f64) as i32)
+                        .unwrap_or(0);
+                    for ch in frame.iter_mut() {
+                        *ch = s;
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::U16 => device.build_output_stream(
+            &config,
+            move |data: &mut [u16], _| {
+                for frame in data.chunks_mut(channels) {
+                    let s = cons
+                        .try_pop()
+                        .map(|v| ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16)
+                        .unwrap_or(32768);
+                    for ch in frame.iter_mut() {
+                        *ch = s;
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        _ => return None,
     }
+    .ok()?;
+
+    stream.play().ok()?;
+    Some(WarmCueStream {
+        _stream: stream,
+        prod,
+        sample_rate,
+        failed,
+    })
 }
 
 pub struct CuePlayer {
@@ -335,12 +303,25 @@ impl CuePlayer {
         thread::Builder::new()
             .name("myke-cues".to_string())
             .spawn(move || {
+                // Keep a warm persistent physical WASAPI stream open so Realtek/Windows
+                // endpoint wake-up (~150-250ms) never swallows short 48-150ms studio chimes.
+                let mut warm = open_warm_cue_stream();
                 while let Ok(mut kind) = rx.recv() {
                     // Drain any queued burst to the most recent cue
                     while let Ok(newer) = rx.try_recv() {
                         kind = newer;
                     }
-                    play_cue_blocking(kind);
+                    if warm
+                        .as_ref()
+                        .map(|w| w.failed.load(Ordering::Relaxed))
+                        .unwrap_or(true)
+                    {
+                        warm = open_warm_cue_stream();
+                    }
+                    if let Some(ref mut w) = warm {
+                        let samples = synthesize_cue(kind, w.sample_rate);
+                        let _ = w.prod.push_slice(&samples);
+                    }
                 }
             })
             .expect("spawn cue player thread");
